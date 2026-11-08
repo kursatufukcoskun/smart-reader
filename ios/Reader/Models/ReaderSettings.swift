@@ -384,6 +384,7 @@ final class ReaderSettings: ObservableObject {
         ruby.llm-ruby rt { font-size: 0.5em !important; color: \(t.translationHex) !important; font-weight: 400 !important;
                            font-family: -apple-system, 'SF Pro Text', sans-serif !important; line-height: 1 !important; letter-spacing: 0 !important; }
         .llm-gl-hide rt.llm-rt { display: none !important; }
+        body .llm-anchor { background-color: rgba(255,120,0,0.45) !important; border-radius: 3px; }
         body .llm-find { background-color: rgba(255,120,0,0.55) !important; border-radius: 3px; }
         body .llm-hl[data-style="underline"], body .llm-hl[data-style="wavy"] { background-color: transparent !important; text-decoration-thickness: 2px; text-underline-offset: 3px; border-radius: 0; }
         body .llm-hl[data-style="underline"] { text-decoration-line: underline; text-decoration-style: solid; }

@@ -65,7 +65,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-enum class SelectionAction { explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique }
+enum class SelectionAction { explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range }
 
 fun jsString(s: String): String = JSONObject.quote(s)
 
@@ -73,6 +73,8 @@ fun jsString(s: String): String = JSONObject.quote(s)
 class ReaderWebView(context: Context) : WebView(context) {
     var onMenuAction: ((SelectionAction) -> Unit)? = null
     var isPagedMode: Boolean = false
+    /** Sayfalar arası işaretleme başladıysa seçim menüsünde "Burada bitir" görünür. */
+    var rangeActive: Boolean = false
 
     // Kalem (stylus): kalem modundayken yalnızca stylus dokunuşları çizgi olur; parmak kaydırmaya devam eder.
     var penEnabled: Boolean = false
@@ -209,6 +211,7 @@ class ReaderWebView(context: Context) : WebView(context) {
                 menu.add(999, 1006, 0, "Sözlük")
                 menu.add(999, 1007, 0, "Kim/Ne bu?")
                 menu.add(999, 1008, 6, "Eleştirel oku")
+                menu.add(999, 1009, 2, if (rangeActive) "Burada bitir" else "Buradan başla")
             }
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
@@ -221,6 +224,7 @@ class ReaderWebView(context: Context) : WebView(context) {
                     1006 -> SelectionAction.dictionary
                     1007 -> SelectionAction.xray
                     1008 -> SelectionAction.critique
+                    1009 -> SelectionAction.range
                     else -> null
                 }
                 if (act != null) {
@@ -550,6 +554,11 @@ class EPUBReaderModel(
 
     fun loadChapter(index: Int, fraction: Double = 0.0, fragment: String? = null) {
         val idx = max(0, min(index, pkg.spine.size - 1))
+        // Bölüm değişirse yarım kalan işaretleme iptal olur (konumlar bölüm içi karakter aralığıdır)
+        if (_rangeAnchor.value?.chapter?.let { it != idx } == true) {
+            setRangeAnchor(null)
+            showToast("Bölüm değişti, işaretleme iptal edildi")
+        }
         _chapterIndex.value = idx
         restoreFraction = fraction
         scrollFraction = fraction
@@ -762,6 +771,10 @@ class EPUBReaderModel(
                 createHighlight(openNote = action == SelectionAction.note)
                 return@launch
             }
+            if (action == SelectionAction.range) {
+                handleRange()
+                return@launch
+            }
             val sel = currentSelection() ?: return@launch
             val fastCfg = settings.current.config(LLMTier.fast)
             val b = _book.value
@@ -820,7 +833,7 @@ class EPUBReaderModel(
                         )
                     )
                 }
-                SelectionAction.highlight, SelectionAction.note -> {}
+                SelectionAction.highlight, SelectionAction.note, SelectionAction.range -> {}
             }
         }
     }
@@ -1517,6 +1530,69 @@ class EPUBReaderModel(
         webView.evaluateJavascript("window.__llmApplyAll($arr)", null)
     }
 
+    // MARK: - Sayfalar arası işaretleme ("Buradan başla" → sayfayı çevir → "Burada bitir")
+
+    data class RangeAnchor(val chapter: Int, val start: Int, val end: Int, val preview: String)
+
+    private val _rangeAnchor = MutableStateFlow<RangeAnchor?>(null)
+    val rangeAnchor: StateFlow<RangeAnchor?> = _rangeAnchor.asStateFlow()
+
+    private fun setRangeAnchor(a: RangeAnchor?) {
+        _rangeAnchor.value = a
+        webView.rangeActive = a != null
+    }
+
+    fun cancelRange() {
+        setRangeAnchor(null)
+        webView.evaluateJavascript("window.__llmClearAnchor()", null)
+    }
+
+    private suspend fun handleRange() {
+        val jsonStr = evaluateJsString("window.__llmSelectionRange()")
+        val r = try {
+            JSONObject(jsonStr ?: "")
+        } catch (_: Exception) {
+            showToast("Önce bir kelime ya da cümle seç")
+            return
+        }
+        val start = r.optInt("start", -1)
+        val end = r.optInt("end", -1)
+        if (start < 0 || end <= start) {
+            showToast("Önce bir kelime ya da cümle seç")
+            return
+        }
+        webView.evaluateJavascript("window.getSelection().removeAllRanges()", null)
+        _hasSelection.value = false
+        val a = _rangeAnchor.value
+        if (a != null && a.chapter == _chapterIndex.value) {
+            val s = min(a.start, start)
+            val e = max(a.end, end)
+            setRangeAnchor(null)
+            webView.evaluateJavascript("window.__llmClearAnchor()", null)
+            val text = evaluateJsString("window.__llmOffsetsText($s, $e)").orEmpty()
+            if (text.isEmpty()) return
+            val h = Highlight(
+                bookID = _book.value.id,
+                bookTitle = _book.value.title,
+                text = text,
+                color = settings.current.highlightColor,
+                chapter = _chapterIndex.value,
+                start = s,
+                end = e,
+                location = chapterTitle(_chapterIndex.value)
+            )
+            highlights.add(h)
+            webView.evaluateJavascript(
+                "window.__llmApplyHighlight(${jsString(h.id)}, $s, $e, ${jsString(h.color.name)}, false, 'highlight')",
+                null
+            )
+            showToast("Vurgu eklendi")
+        } else {
+            setRangeAnchor(RangeAnchor(_chapterIndex.value, start, end, r.optString("text").take(40)))
+            webView.evaluateJavascript("window.__llmMarkAnchor($start, $end)", null)
+        }
+    }
+
     private suspend fun createHighlight(openNote: Boolean) {
         val jsonStr = evaluateJsString("window.__llmSelectionRange()") ?: return
         try {
@@ -1875,6 +1951,47 @@ class EPUBReaderModel(
                   para = para.substring(from, from + 3500);
                 }
                 return JSON.stringify({ start: s, end: e, text: text, paragraph: para });
+              };
+              // ---- Sayfalar arası işaretleme: başlangıç geçici olarak turuncu işaretlenir; aralığın metni konumdan okunur ----
+              window.__llmOffsetsText = function (s, e) {
+                var off = 0, out = '', lastBlock = null;
+                cleanNodes().forEach(function (n) {
+                  var len = n.nodeValue.length, ns = off, ne = off + len;
+                  off = ne;
+                  var lo = Math.max(s, ns), hi = Math.min(e, ne);
+                  if (hi > lo) {
+                    // Paragraf değişince aralara boşluk koy ("…burada.İkinci" birleşmesin)
+                    var blk = n.parentElement ? n.parentElement.closest(BLOCKS) : null;
+                    if (out && blk !== lastBlock) out += ' ';
+                    lastBlock = blk;
+                    out += n.nodeValue.slice(lo - ns, hi - ns);
+                  }
+                });
+                return out.replace(/\s+/g, ' ').trim();
+              };
+              window.__llmClearAnchor = function () {
+                document.querySelectorAll('span.llm-anchor').forEach(function (sp) {
+                  var p = sp.parentNode;
+                  while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
+                  p.removeChild(sp);
+                  p.normalize();
+                });
+              };
+              window.__llmMarkAnchor = function (start, end) {
+                window.__llmClearAnchor();
+                var off = 0;
+                cleanNodes().forEach(function (n) {
+                  var len = n.nodeValue.length, ns = off, ne = off + len;
+                  off = ne;
+                  var lo = Math.max(start, ns), hi = Math.min(end, ne);
+                  if (hi <= lo) return;
+                  var r = document.createRange();
+                  r.setStart(n, lo - ns);
+                  r.setEnd(n, hi - ns);
+                  var span = document.createElement('span');
+                  span.className = 'llm-anchor';
+                  try { r.surroundContents(span); } catch (e) {}
+                });
               };
               window.__llmApplyHighlight = function (id, start, end, color, hasNote, style) {
                 var off = 0;

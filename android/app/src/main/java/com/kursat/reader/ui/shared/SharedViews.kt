@@ -82,6 +82,8 @@ import kotlin.math.roundToInt
 
 @Composable
 fun SelectionBar(
+    onRange: () -> Unit,
+    rangeActive: Boolean,
     onXray: () -> Unit,
     onDictionary: () -> Unit,
     onExplain: () -> Unit,
@@ -123,6 +125,10 @@ fun SelectionBar(
             Text("·", color = MaterialTheme.colorScheme.outline)
             TextButton(onClick = onHighlight) {
                 Text("Vurgula", fontWeight = FontWeight.Medium)
+            }
+            Text("·", color = MaterialTheme.colorScheme.outline)
+            TextButton(onClick = onRange) {
+                Text(if (rangeActive) "Burada bitir" else "Buradan başla", fontWeight = FontWeight.Medium)
             }
             Text("·", color = MaterialTheme.colorScheme.outline)
             IconButton(onClick = onNote) {

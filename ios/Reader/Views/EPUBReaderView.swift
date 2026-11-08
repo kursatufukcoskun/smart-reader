@@ -74,6 +74,8 @@ struct EPUBReaderView: View {
         .overlay(alignment: .bottom) {
             if model.hasSelection {
                 SelectionBar(
+                    range: { model.perform(.range) },
+                    rangeActive: model.rangeAnchor != nil,
                     xray: { model.perform(.xray) },
                     dictionary: { model.perform(.dictionary) },
                     explain: { model.perform(.explain) },
@@ -131,6 +133,14 @@ struct EPUBReaderView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.resumeDays)
+        .overlay(alignment: .top) {
+            if let a = model.rangeAnchor {
+                RangeAnchorBar(preview: a.preview, cancel: { model.cancelRange() })
+                    .padding(.top, (chrome ? 56 : 8) + (model.penMode ? 54 : 0) + (model.remoteOffer != nil ? 62 : 0) + (model.resumeDays != nil ? 62 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.rangeAnchor != nil)
         .animation(.easeOut(duration: 0.2), value: model.remoteOffer)
         .animation(.easeOut(duration: 0.2), value: model.penMode)
         .animation(.easeOut(duration: 0.2), value: model.penResult)

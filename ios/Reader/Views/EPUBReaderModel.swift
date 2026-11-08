@@ -2,13 +2,15 @@ import SwiftUI
 import WebKit
 import Combine
 
-enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique }
+enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range }
 
 /// Seçim menüsüne "Açıkla / Paragrafı Çevir" ekleyen WKWebView.
 final class ReaderWebView: WKWebView {
     var onMenuAction: ((SelectionAction) -> Void)?
     /// Klavye ile sayfa çevirme (Mac / harici klavye): +1 ileri, -1 geri
     var onKey: ((Int) -> Void)?
+    /// Sayfalar arası işaretleme başladıysa menüde "Burada bitir" görünür.
+    var rangeActive = false
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let key = presses.first?.key,
@@ -49,7 +51,10 @@ final class ReaderWebView: WKWebView {
         let critique = UIAction(title: "Eleştirel oku", image: UIImage(systemName: "scale.3d")) { [weak self] _ in
             self?.onMenuAction?(.critique)
         }
-        let menu = UIMenu(title: "", options: .displayInline, children: [dict, xray, explain, translate, hl, note, grammar, critique])
+        let range = UIAction(title: rangeActive ? "Burada bitir" : "Buradan başla", image: UIImage(systemName: rangeActive ? "flag.checkered" : "flag")) { [weak self] _ in
+            self?.onMenuAction?(.range)
+        }
+        let menu = UIMenu(title: "", options: .displayInline, children: [dict, xray, explain, translate, hl, range, note, grammar, critique])
         builder.insertChild(menu, atStartOfMenu: .standardEdit)
     }
 }
@@ -285,6 +290,8 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func loadChapter(_ index: Int, fraction: Double = 0, fragment: String? = nil) {
         let idx = max(0, min(index, package.spine.count - 1))
+        // Bölüm değişirse yarım kalan işaretleme iptal olur (konumlar bölüm içi karakter aralığıdır)
+        if let a = rangeAnchor, a.chapter != idx { rangeAnchor = nil; toast = "Bölüm değişti, işaretleme iptal edildi" }
         chapterIndex = idx
         restoreFraction = fraction
         scrollFraction = fraction
@@ -465,6 +472,10 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                 await createHighlight(openNote: action == .note)
                 return
             }
+            if action == .range {
+                await handleRange()
+                return
+            }
             guard let sel = await currentSelection() else { return }
             runAI(action, sel)
         }
@@ -482,7 +493,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                     maxTokens: 2048,
                     cacheKey: ResponseCache.key("explain", settings.config(.fast).cacheID, sel.text, sel.paragraph),
                     vocab: VocabDraft.make(word: sel.text, paragraph: sel.paragraph, book: book)))
-            case .highlight, .note:
+            case .highlight, .note, .range:
                 break
             case .dictionary:
                 lookUp(sel)
@@ -908,6 +919,48 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     private struct SelRange: Decodable { let start: Int; let end: Int; let text: String }
+
+    // MARK: - Sayfalar arası işaretleme ("Buradan başla" → sayfayı çevir → "Burada bitir")
+
+    struct RangeAnchor { var chapter: Int; var start: Int; var end: Int; var preview: String }
+
+    @Published var rangeAnchor: RangeAnchor? {
+        didSet { webView.rangeActive = rangeAnchor != nil }
+    }
+
+    func cancelRange() {
+        rangeAnchor = nil
+        webView.evaluateJavaScript("window.__llmClearAnchor()", completionHandler: nil)
+    }
+
+    private func handleRange() async {
+        guard let json = try? await webView.evaluateJavaScript("window.__llmSelectionRange()") as? String,
+              let data = json.data(using: .utf8),
+              let r = try? JSONDecoder().decode(SelRange.self, from: data) else {
+            toast = "Önce bir kelime ya da cümle seç"
+            return
+        }
+        webView.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil)
+        hasSelection = false
+        if let a = rangeAnchor, a.chapter == chapterIndex {
+            let s = min(a.start, r.start), e = max(a.end, r.end)
+            rangeAnchor = nil
+            webView.evaluateJavaScript("window.__llmClearAnchor()", completionHandler: nil)
+            let text = (try? await webView.evaluateJavaScript("window.__llmOffsetsText(\(s), \(e))")) as? String ?? ""
+            guard !text.isEmpty else { return }
+            var h = Highlight(bookID: book.id, bookTitle: book.title, text: text, color: settings.highlightColor)
+            h.chapter = chapterIndex
+            h.start = s
+            h.end = e
+            h.location = chapterTitle(chapterIndex)
+            highlights.add(h)
+            webView.evaluateJavaScript("window.__llmApplyHighlight(\(jsString(h.id.uuidString)), \(s), \(e), \(jsString(h.color.rawValue)), false, 'highlight')", completionHandler: nil)
+            toast = "Vurgu eklendi"
+        } else {
+            rangeAnchor = RangeAnchor(chapter: chapterIndex, start: r.start, end: r.end, preview: String(r.text.prefix(40)))
+            webView.evaluateJavaScript("window.__llmMarkAnchor(\(r.start), \(r.end))", completionHandler: nil)
+        }
+    }
 
     private func createHighlight(openNote: Bool) async {
         guard let json = try? await webView.evaluateJavaScript("window.__llmSelectionRange()") as? String,
@@ -1406,6 +1459,47 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
           para = para.substring(from, from + 3500);
         }
         return JSON.stringify({ start: s, end: e, text: text, paragraph: para });
+      };
+      // ---- Sayfalar arası işaretleme: başlangıç geçici olarak turuncu işaretlenir; aralığın metni konumdan okunur ----
+      window.__llmOffsetsText = function (s, e) {
+        var off = 0, out = '', lastBlock = null;
+        cleanNodes().forEach(function (n) {
+          var len = n.nodeValue.length, ns = off, ne = off + len;
+          off = ne;
+          var lo = Math.max(s, ns), hi = Math.min(e, ne);
+          if (hi > lo) {
+            // Paragraf değişince aralara boşluk koy ("…burada.İkinci" birleşmesin)
+            var blk = n.parentElement ? n.parentElement.closest(BLOCKS) : null;
+            if (out && blk !== lastBlock) out += ' ';
+            lastBlock = blk;
+            out += n.nodeValue.slice(lo - ns, hi - ns);
+          }
+        });
+        return out.replace(/\s+/g, ' ').trim();
+      };
+      window.__llmClearAnchor = function () {
+        document.querySelectorAll('span.llm-anchor').forEach(function (sp) {
+          var p = sp.parentNode;
+          while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
+          p.removeChild(sp);
+          p.normalize();
+        });
+      };
+      window.__llmMarkAnchor = function (start, end) {
+        window.__llmClearAnchor();
+        var off = 0;
+        cleanNodes().forEach(function (n) {
+          var len = n.nodeValue.length, ns = off, ne = off + len;
+          off = ne;
+          var lo = Math.max(start, ns), hi = Math.min(end, ne);
+          if (hi <= lo) return;
+          var r = document.createRange();
+          r.setStart(n, lo - ns);
+          r.setEnd(n, hi - ns);
+          var span = document.createElement('span');
+          span.className = 'llm-anchor';
+          try { r.surroundContents(span); } catch (e) {}
+        });
       };
       window.__llmApplyHighlight = function (id, start, end, color, hasNote, style) {
         var off = 0;

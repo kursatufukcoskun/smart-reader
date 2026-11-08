@@ -73,10 +73,22 @@ enum PDFText {
     }
 }
 
+/// Sayfalar arası işaretlemenin başlangıcı (sayfa + karakter aralığı) ve ekranda turuncu gösterilen seçim.
+struct PDFRangeAnchor {
+    var startPage: Int
+    var startChar: Int
+    var endPage: Int
+    var endChar: Int
+    var preview: String
+    var selection: PDFSelection
+}
+
 // MARK: - PDFView alt sınıfı
 
 final class ReaderPDFView: PDFView {
     var onMenuAction: ((SelectionAction) -> Void)?
+    /// Sayfalar arası işaretleme başladıysa menüde "Burada bitir" görünür.
+    var rangeActive = false
 
     override var canBecomeFirstResponder: Bool { true }
 
@@ -121,7 +133,10 @@ final class ReaderPDFView: PDFView {
         let critique = UIAction(title: "Eleştirel oku", image: UIImage(systemName: "scale.3d")) { [weak self] _ in
             self?.onMenuAction?(.critique)
         }
-        builder.insertChild(UIMenu(title: "", options: .displayInline, children: [dict, xray, explain, translate, hl, note, grammar, critique]), atStartOfMenu: .standardEdit)
+        let range = UIAction(title: rangeActive ? "Burada bitir" : "Buradan başla", image: UIImage(systemName: rangeActive ? "flag.checkered" : "flag")) { [weak self] _ in
+            self?.onMenuAction?(.range)
+        }
+        builder.insertChild(UIMenu(title: "", options: .displayInline, children: [dict, xray, explain, translate, hl, range, note, grammar, critique]), atStartOfMenu: .standardEdit)
     }
 }
 
@@ -467,6 +482,10 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
             createHighlight(openNote: action == .note)
             return
         }
+        if context == nil, action == .range {
+            handleRange()
+            return
+        }
         guard let sel = context ?? selectionContext() else { return }
         switch action {
         case .xray:
@@ -493,7 +512,7 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
                 config: settings.config(.fast),
                 cacheKey: ResponseCache.key("explain", settings.config(.fast).cacheID, sel.text, sel.paragraph),
                     vocab: VocabDraft.make(word: sel.text, paragraph: sel.paragraph, book: book)))
-        case .highlight, .note:
+        case .highlight, .note, .range:
             break
         case .grammar:
             let words = sel.text.split(whereSeparator: \.isWhitespace).count
@@ -638,6 +657,57 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
     private func removeAnnotation(_ h: Highlight) {
         guard let pi = h.page, let page = document.page(at: pi) else { return }
         for a in page.annotations where a.userName == h.id.uuidString { page.removeAnnotation(a) }
+    }
+
+    // MARK: Sayfalar arası işaretleme ("Buradan başla" → sayfayı çevir → "Burada bitir")
+
+    @Published var rangeAnchor: PDFRangeAnchor? {
+        didSet {
+            pdfView.rangeActive = rangeAnchor != nil
+            pdfView.highlightedSelections = rangeAnchor.map { [$0.selection] }
+        }
+    }
+
+    func cancelRange() { rangeAnchor = nil }
+
+    /// Seçimin ilk ve son satırından (sayfa, karakter indeksi) aralığı çıkarır.
+    private func charSpan(_ sel: PDFSelection) -> (sp: Int, sc: Int, ep: Int, ec: Int)? {
+        let lines = sel.selectionsByLine()
+        guard let first = lines.first, let last = lines.last, let p1 = first.pages.first, let p2 = last.pages.first else { return nil }
+        let b1 = first.bounds(for: p1), b2 = last.bounds(for: p2)
+        let i1 = p1.characterIndex(at: CGPoint(x: b1.minX + 1, y: b1.midY))
+        let i2 = p2.characterIndex(at: CGPoint(x: b2.maxX - 1, y: b2.midY))
+        guard i1 != NSNotFound, i1 >= 0, i2 != NSNotFound, i2 >= 0 else { return nil }
+        return (document.index(for: p1), i1, document.index(for: p2), i2)
+    }
+
+    private func handleRange() {
+        guard let sel = pdfView.currentSelection, let span = charSpan(sel) else {
+            toast = "Önce bir kelime ya da cümle seç"
+            return
+        }
+        let preview = String((sel.string ?? "").replacingOccurrences(of: "\n", with: " ").prefix(40))
+        if let a = rangeAnchor {
+            let start = (a.startPage, a.startChar) <= (span.sp, span.sc) ? (a.startPage, a.startChar) : (span.sp, span.sc)
+            let end = (a.endPage, a.endChar) >= (span.ep, span.ec) ? (a.endPage, a.endChar) : (span.ep, span.ec)
+            guard end.0 - start.0 <= 20 else { toast = "En çok 20 sayfa arası işaretlenebilir"; return }
+            guard let p1 = document.page(at: start.0), let p2 = document.page(at: end.0),
+                  let full = document.selection(from: p1, atCharacterIndex: start.1, to: p2, atCharacterIndex: end.1) else {
+                toast = "Aralık işaretlenemedi"
+                return
+            }
+            rangeAnchor = nil
+            _ = createHighlight(from: full, openNote: false)
+            pdfView.clearSelection()
+            hasSelection = false
+            toast = "Vurgu eklendi"
+        } else {
+            let marked = (sel.copy() as? PDFSelection) ?? sel
+            marked.color = UIColor.systemOrange.withAlphaComponent(0.55)
+            rangeAnchor = PDFRangeAnchor(startPage: span.sp, startChar: span.sc, endPage: span.ep, endChar: span.ec, preview: preview, selection: marked)
+            pdfView.clearSelection()
+            hasSelection = false
+        }
     }
 
     @discardableResult
@@ -991,6 +1061,8 @@ struct PDFReaderView: View {
         .overlay(alignment: .bottom) {
             if model.hasSelection {
                 SelectionBar(
+                    range: { model.perform(.range) },
+                    rangeActive: model.rangeAnchor != nil,
                     xray: { model.perform(.xray) },
                     dictionary: { model.perform(.dictionary) },
                     explain: { model.perform(.explain) },
@@ -1048,6 +1120,14 @@ struct PDFReaderView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.resumeDays)
+        .overlay(alignment: .top) {
+            if let a = model.rangeAnchor {
+                RangeAnchorBar(preview: a.preview, cancel: { model.cancelRange() })
+                    .padding(.top, (chrome ? 56 : 8) + (model.penMode ? 54 : 0) + (model.remoteOffer != nil ? 62 : 0) + (model.resumeDays != nil ? 62 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.rangeAnchor != nil)
         .animation(.easeOut(duration: 0.2), value: model.remoteOffer)
         .animation(.easeOut(duration: 0.2), value: model.penMode)
         .animation(.easeOut(duration: 0.2), value: model.penResult)

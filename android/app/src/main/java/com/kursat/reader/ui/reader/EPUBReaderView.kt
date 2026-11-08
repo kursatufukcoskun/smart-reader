@@ -212,6 +212,7 @@ fun EPUBReaderView(
         }
     }
     val resumeDays by model.resumeDays.collectAsState()
+    val rangeAnchor by model.rangeAnchor.collectAsState()
     val glossesHidden by model.glossesHidden.collectAsState()
     val isGlossing by model.isGlossing.collectAsState()
     val openChat by model.openChat.collectAsState()
@@ -508,6 +509,8 @@ fun EPUBReaderView(
                     .padding(bottom = if (chrome) 68.dp else 24.dp)
             ) {
                 SelectionBar(
+                    onRange = { model.perform(SelectionAction.range) },
+                    rangeActive = rangeAnchor != null,
                     onXray = { model.perform(SelectionAction.xray) },
                     onDictionary = { model.perform(SelectionAction.dictionary) },
                     onExplain = { model.perform(SelectionAction.explain) },
@@ -590,6 +593,18 @@ fun EPUBReaderView(
                         .padding(top = (if (chrome) 64.dp else 12.dp) + (if (penMode) 56.dp else 0.dp) + (if (remoteOffer != null) 66.dp else 0.dp))
                 ) {
                     com.kursat.reader.ui.shared.ResumeBar(days = d, onAsk = { model.askResume() }, onDismiss = { model.dismissResume() })
+                }
+            }
+
+            // Sayfalar arası işaretleme: başlangıç işaretlendi bilgisi
+            rangeAnchor?.let { ra ->
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp)
+                        .padding(top = (if (chrome) 64.dp else 12.dp) + (if (penMode) 56.dp else 0.dp) + (if (remoteOffer != null) 66.dp else 0.dp) + (if (resumeDays != null) 66.dp else 0.dp))
+                ) {
+                    com.kursat.reader.ui.shared.RangeAnchorBar(preview = ra.preview, onCancel = { model.cancelRange() })
                 }
             }
 

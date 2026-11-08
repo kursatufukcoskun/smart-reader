@@ -537,3 +537,27 @@ fun InsightsHeader(generating: Boolean, label: String = "Bu bölümün içgörü
         )
     }
 }
+
+// MARK: - Sayfalar arası işaretleme
+
+@Composable
+fun RangeAnchorBar(preview: String, onCancel: () -> Unit) {
+    Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp), tonalElevation = 6.dp, shadowElevation = 6.dp) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text("🚩 Başlangıç işaretlendi", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "“$preview…” · Sayfayı çevir, bitireceğin yeri seçip “Burada bitir” de",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
+            TextButton(onClick = onCancel) { Text("İptal") }
+        }
+    }
+}

@@ -84,6 +84,8 @@ extension View {
 // MARK: - Seçim çubuğu
 
 struct SelectionBar: View {
+    var range: () -> Void
+    var rangeActive = false
     var xray: () -> Void
     var dictionary: () -> Void
     var explain: () -> Void
@@ -117,6 +119,11 @@ struct SelectionBar: View {
             Button(action: highlight) {
                 Image(systemName: "highlighter").padding(.horizontal, 16).padding(.vertical, 12)
             }
+            Divider().frame(height: 24)
+            Button(action: range) {
+                Image(systemName: rangeActive ? "flag.checkered" : "flag").padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            .accessibilityLabel(rangeActive ? "Burada bitir" : "Buradan başla")
             Divider().frame(height: 24)
             Button(action: note) {
                 Image(systemName: "note.text.badge.plus").padding(.horizontal, 16).padding(.vertical, 12)
@@ -520,3 +527,27 @@ let readerContentIgnoredEdges: Edge.Set = {
     return .all
     #endif
 }()
+
+
+/// Sayfalar arası işaretleme başladığında çıkan bilgi çubuğu.
+struct RangeAnchorBar: View {
+    var preview: String
+    var cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "flag.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Başlangıç işaretlendi").font(.subheadline.weight(.semibold))
+                Text("“\(preview)…” · Sayfayı çevir, bitireceğin yeri seçip “Burada bitir” de")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Button("İptal", action: cancel).font(.subheadline.weight(.medium))
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 18).padding(.trailing, 14).padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .padding(.horizontal, 16)
+    }
+}

@@ -718,6 +718,10 @@ class PDFReaderModel(
                 createHighlight(openNote = action == SelectionAction.note)
                 return@launch
             }
+            if (action == SelectionAction.range) {
+                handleRange()
+                return@launch
+            }
             val (text, paragraph) = selectionContext() ?: return@launch
             val fastCfg = settings.current.config(LLMTier.fast)
             val b = _book.value
@@ -776,9 +780,62 @@ class PDFReaderModel(
                         )
                     )
                 }
-                SelectionAction.highlight, SelectionAction.note -> {}
+                SelectionAction.highlight, SelectionAction.note, SelectionAction.range -> {}
             }
         }
+    }
+
+    // MARK: Sayfalar arası işaretleme ("Buradan başla" → sayfayı çevir → "Burada bitir")
+
+    data class PdfRangeAnchor(val page: Int, val lo: Int, val hi: Int, val preview: String)
+
+    private val _rangeAnchor = MutableStateFlow<PdfRangeAnchor?>(null)
+    val rangeAnchor: StateFlow<PdfRangeAnchor?> = _rangeAnchor.asStateFlow()
+
+    fun cancelRange() {
+        _rangeAnchor.value = null
+        _findMark.value = null
+    }
+
+    private suspend fun handleRange() {
+        val page = _selectedPage.value
+        val range = _selectedWordRange.value
+        if (page == null || range == null) {
+            _toast.value = "Önce bir kelime ya da cümle seç"
+            return
+        }
+        val layout = getPageLayout(page)
+        if (layout.words.isEmpty()) return
+        val lo = range.first.coerceIn(0, layout.words.lastIndex)
+        val hi = range.last.coerceIn(lo, layout.words.lastIndex)
+        val preview = layout.words.subList(lo, hi + 1).joinToString(" ") { it.text }.take(40)
+        clearSelection()
+        val a = _rangeAnchor.value
+        if (a == null) {
+            _rangeAnchor.value = PdfRangeAnchor(page, lo, hi, preview)
+            _findMark.value = FindMark(page, lo..hi)   // başlangıç turuncu işaretli kalır
+            return
+        }
+        val startPage: Int
+        val startWord: Int
+        if (a.page < page || (a.page == page && a.lo <= lo)) { startPage = a.page; startWord = a.lo } else { startPage = page; startWord = lo }
+        val endPage: Int
+        val endWord: Int
+        if (a.page > page || (a.page == page && a.hi >= hi)) { endPage = a.page; endWord = a.hi } else { endPage = page; endWord = hi }
+        if (endPage - startPage > 20) {
+            _toast.value = "En çok 20 sayfa arası işaretlenebilir"
+            return
+        }
+        _rangeAnchor.value = null
+        _findMark.value = null
+        for (p in startPage..endPage) {
+            val lay = getPageLayout(p)
+            if (lay.words.isEmpty()) continue
+            val from = (if (p == startPage) startWord else 0).coerceIn(0, lay.words.lastIndex)
+            val to = (if (p == endPage) endWord else lay.words.lastIndex).coerceIn(from, lay.words.lastIndex)
+            buildHighlight(p, from..to, null)
+        }
+        _toast.value = "Vurgu eklendi"
     }
 
     private suspend fun createHighlight(openNote: Boolean) {
@@ -1402,6 +1459,7 @@ fun PDFReaderView(
     val returnPage by model.returnPage.collectAsState()
     val remoteOffer by model.remoteOffer.collectAsState()
     val resumeDays by model.resumeDays.collectAsState()
+    val rangeAnchor by model.rangeAnchor.collectAsState()
     val openChat by model.openChat.collectAsState()
     val settingsStateForPen by settings.state.collectAsState()
 
@@ -1796,6 +1854,8 @@ fun PDFReaderView(
                     .padding(bottom = if (chrome) 84.dp else 24.dp)
             ) {
                 SelectionBar(
+                    onRange = { model.perform(SelectionAction.range) },
+                    rangeActive = rangeAnchor != null,
                     onXray = { model.perform(SelectionAction.xray) },
                     onDictionary = { model.perform(SelectionAction.dictionary) },
                     onExplain = { model.perform(SelectionAction.explain) },
@@ -1878,6 +1938,18 @@ fun PDFReaderView(
                         .padding(top = (if (chrome) 64.dp else 12.dp) + (if (penMode) 56.dp else 0.dp) + (if (remoteOffer != null) 66.dp else 0.dp))
                 ) {
                     com.kursat.reader.ui.shared.ResumeBar(days = d, onAsk = { model.askResume() }, onDismiss = { model.dismissResume() })
+                }
+            }
+
+            // Sayfalar arası işaretleme: başlangıç işaretlendi bilgisi
+            rangeAnchor?.let { ra ->
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp)
+                        .padding(top = (if (chrome) 64.dp else 12.dp) + (if (penMode) 56.dp else 0.dp) + (if (remoteOffer != null) 66.dp else 0.dp) + (if (resumeDays != null) 66.dp else 0.dp))
+                ) {
+                    com.kursat.reader.ui.shared.RangeAnchorBar(preview = ra.preview, onCancel = { model.cancelRange() })
                 }
             }
 
