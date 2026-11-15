@@ -369,40 +369,6 @@ class EPUBReaderModel(
     val bookWordsLeft: Double
         get() = max(0.0, _book.value.totalWords.toDouble() - _book.value.wordPosition)
 
-    init {
-        chat.contextProvider = { budget -> buildChatContext(budget) }
-        chat.saveNote = { saveChatNote(it) }
-        speech.source = com.kursat.reader.speech.SpeechSource(
-            paragraphs = { speechParagraphs() },
-            highlight = { id -> webView.evaluateJavascript("window.__llmSpeakMark(${id ?: "null"})", null) },
-            advance = { speechAdvance() },
-            title = { _book.value.title },
-            subtitle = { chapterTitle(_chapterIndex.value) },
-            showTranslation = { id, text ->
-                webView.evaluateJavascript("window.__llmInsert($id, ${jsString(text)}); window.__llmShow();", null)
-            }
-        )
-        setupWebView()
-        computeResume()
-        search.searcher = { q, limit -> searchBook(q, limit) }
-        search.open = { hit -> openSearchHit(hit) }
-        scope.launch {
-            library.remoteOffers.collect { _remoteOffer.value = it[initialBook.id.uppercase()] }
-        }
-        webView.inkAppearance = {
-            val s = settings.current
-            s.penStyle to s.highlightColor
-        }
-        webView.onPenStroke = { pts -> penStroke(pts) }
-        scope.launch {
-            settings.state.collect {
-                applyStyle()
-            }
-        }
-        loadChapter(_chapterIndex.value, fraction = initialBook.scrollFraction)
-        ensureMetrics()
-    }
-
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun setupWebView() {
         webView.settings.apply {
@@ -2656,6 +2622,42 @@ class EPUBReaderModel(
               });
             })();
         """.trimIndent()
+    }
+
+    // Not: init, sınıftaki tüm alanlar (StateFlow'lar dahil) tanımlandıktan sonra çalışmalı;
+    // yukarıda olursa aşağıda tanımlı alanlar henüz null olur (NPE).
+    init {
+        chat.contextProvider = { budget -> buildChatContext(budget) }
+        chat.saveNote = { saveChatNote(it) }
+        speech.source = com.kursat.reader.speech.SpeechSource(
+            paragraphs = { speechParagraphs() },
+            highlight = { id -> webView.evaluateJavascript("window.__llmSpeakMark(${id ?: "null"})", null) },
+            advance = { speechAdvance() },
+            title = { _book.value.title },
+            subtitle = { chapterTitle(_chapterIndex.value) },
+            showTranslation = { id, text ->
+                webView.evaluateJavascript("window.__llmInsert($id, ${jsString(text)}); window.__llmShow();", null)
+            }
+        )
+        setupWebView()
+        computeResume()
+        search.searcher = { q, limit -> searchBook(q, limit) }
+        search.open = { hit -> openSearchHit(hit) }
+        scope.launch {
+            library.remoteOffers.collect { _remoteOffer.value = it[initialBook.id.uppercase()] }
+        }
+        webView.inkAppearance = {
+            val s = settings.current
+            s.penStyle to s.highlightColor
+        }
+        webView.onPenStroke = { pts -> penStroke(pts) }
+        scope.launch {
+            settings.state.collect {
+                applyStyle()
+            }
+        }
+        loadChapter(_chapterIndex.value, fraction = initialBook.scrollFraction)
+        ensureMetrics()
     }
 }
 

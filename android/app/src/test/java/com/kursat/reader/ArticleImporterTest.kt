@@ -26,7 +26,7 @@ class ArticleImporterTest {
         <p>$para</p><h2>Alt başlık</h2><p>$para Kısa &quot;alıntı&quot; ve <em>vurgu</em> &amp; daha.</p>
         <blockquote><p>Bu önemli bir alıntı cümlesidir ve yeterince uzundur.</p></blockquote>
         <ul><li>Birinci madde yeterince uzun olsun diye yazıldı</li><li>kısa</li></ul>
-        <figure><img src="a.jpg"><figcaption>Görsel yazısı olmamalı olmamalı</figcaption></figure>
+        <figure><img src="a.jpg" width="800"><figcaption>Görsel yazısı olmamalı olmamalı</figcaption></figure>
         <p>$para</p></article><footer><p>Telif hakkı bilgisi footer içinde olmamalı olmamalı</p></footer></body></html>
     """.trimIndent()
 
@@ -35,8 +35,9 @@ class ArticleImporterTest {
         val a = ArticleImporter.parse(html, "https://example.com/yazi", "example.com")
         assertEquals("Gerçek Başlık & Daha Fazlası", a.title)
         assertEquals("Ayşe Yazar", a.author)
-        // paragraf, alt başlık, paragraf, alıntı, madde, paragraf
-        assertEquals(6, a.blocks.size)
+        // paragraf, alt başlık, paragraf, alıntı, madde, görsel, paragraf
+        assertEquals(7, a.blocks.size)
+        assertEquals("https://example.com/a.jpg", a.blocks[5].src)
         val x = ArticleImporter.chapterXHTML(a)
         assertTrue(x.contains("<h1>Gerçek Başlık &amp; Daha Fazlası</h1>"))
         assertFalse(x.contains("Telif"))

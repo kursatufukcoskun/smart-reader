@@ -140,13 +140,6 @@ class LibraryStore(private val context: Context) {
     var deleted: Map<String, String> = emptyMap()
         private set
 
-    init {
-        if (!PDFBoxResourceLoader.isReady()) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
-        load()
-        backfillMetrics()
-    }
 
     private fun backfillMetrics() {
         val current = _books.value
@@ -538,7 +531,7 @@ class LibraryStore(private val context: Context) {
      */
     suspend fun importArticle(address: String): Book {
         val dir = File(context.cacheDir, "articles").apply { mkdirs() }
-        val file = ArticleImporter.fetch(address, dir)
+        val file = ArticleImporter.fetch(address, dir, context.applicationContext)
         try {
             return importBookFromPath(file)
         } finally {
@@ -724,6 +717,15 @@ class LibraryStore(private val context: Context) {
             deletedFile.writeText(json.encodeToString(deleted), Charsets.UTF_8)
         } catch (_: Exception) {
         }
+    }
+
+    // init, tüm alanlar (StateFlow dahil) tanımlandıktan sonra çalışmalı; yoksa null NPE olur.
+    init {
+        if (!PDFBoxResourceLoader.isReady()) {
+            PDFBoxResourceLoader.init(context.applicationContext)
+        }
+        load()
+        backfillMetrics()
     }
 }
 

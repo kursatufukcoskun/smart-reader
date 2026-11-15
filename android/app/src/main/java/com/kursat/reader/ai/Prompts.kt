@@ -106,6 +106,19 @@ object Prompts {
         }
     }
 
+    fun bookPreview(title: String, author: String, sample: String): String = """
+        Okur "$title"${if (author.isEmpty()) "" else " ($author)"} kitabını/yazısını okumaya başlamadan önce ön bilgi edinmek istiyor. Aşağıda içindekiler, başlangıç ve son kısımdan örnekler var. Şunları yaz:
+        1) Bu metin ne hakkında? (2-3 cümle)
+        2) Ana konular ve temel fikirler (4-6 madde).
+        3) Okumak için gereken ön bilgi ve hedef okur (teknikse hangi kavramları bilmek gerekir).
+        4) Okurken dikkat edilecekler ya da kısa bir okuma önerisi.
+        Spoiler verme; kurgu ise sonu açıklama. Yalnızca verilen örneğe dayan, örnekte olmayan şeyi uydurma; emin değilsen belirt.
+
+        <orneklem>
+        $sample
+        </orneklem>
+    """.trimIndent()
+
     fun wrapUp(title: String, author: String, highlights: String): String = """
         Bir okur "$title"${if (author.isEmpty()) "" else " ($author)"} kitabını bitirdi. Aşağıda kitaptan yaptığı vurgular ve notlar var. Bunlardan yola çıkarak kişisel bir kapanış özeti yaz:
         1) Bu okura göre kitaptan kalan 4-6 ana fikir (maddeler).

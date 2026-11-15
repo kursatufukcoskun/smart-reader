@@ -44,6 +44,8 @@ struct LibraryView: View {
     @State private var tagBook: Book?
     @State private var editBook: Book?
     @State private var wrapBook: Book?
+    @StateObject private var previewAI = AIAssistant()
+    @State private var previewingID: UUID?
     @State private var showArticleAlert = false
     @State private var articleURL = ""
     @State private var info: String?
@@ -77,6 +79,27 @@ struct LibraryView: View {
         }
     }
 
+    /// Kitabın örnek metninden "ne hakkında" ön bilgisi üretir (kitabı açmadan).
+    private func previewBook(_ book: Book) {
+        guard previewingID == nil else { return }
+        previewingID = book.id
+        Task {
+            defer { previewingID = nil }
+            guard let sample = await BookPreview.sample(for: book) else {
+                previewAI.fail(title: book.title, message: "Kitaptan metin çıkarılamadı (taranmış PDF olabilir).")
+                return
+            }
+            let config = settings.config(.smart)
+            previewAI.start(AIRequest(
+                title: "Ne hakkında: \(book.title)",
+                system: Prompts.summarySystem,
+                user: Prompts.bookPreview(title: book.title, author: book.author, sample: sample),
+                config: config,
+                maxTokens: 1500,
+                cacheKey: ResponseCache.key("preview", config.cacheID, book.id.uuidString, Prompts.lang)))
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -94,6 +117,8 @@ struct LibraryView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                Button { previewBook(book) } label: { Label("Bu kitap ne hakkında?", systemImage: "sparkles") }
+                                    .disabled(book.isRemoteOnly)
                                 Button { wrapBook = book } label: { Label("Kitap karnesi", systemImage: "chart.bar.doc.horizontal") }
                                 Button { editBook = book } label: { Label("Bilgileri düzenle", systemImage: "pencil") }
                                 Button { tagBook = book } label: { Label("Etiketler", systemImage: "tag") }
@@ -223,6 +248,7 @@ struct LibraryView: View {
             }
             .sheet(item: $tagBook) { b in TagEditor(bookID: b.id).presentationDetents([.medium, .large]) }
             .sheet(item: $editBook) { b in BookInfoEditor(book: b).presentationDetents([.medium]) }
+            .aiSheet(previewAI)
             .sheet(item: $wrapBook) { b in BookWrapUpView(book: b).presentationDetents([.large]) }
             .confirmationDialog(
                 bookToDelete.map { "“\($0.title)” silinsin mi?" } ?? "",

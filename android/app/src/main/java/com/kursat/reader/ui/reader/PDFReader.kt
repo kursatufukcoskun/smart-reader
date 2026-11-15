@@ -382,26 +382,6 @@ class PDFReaderModel(
     val bookWordsLeft: Double
         get() = max(0, pageCount - _pageIndex.value - 1).toDouble() * wordsPerPageAvg
 
-    init {
-        if (!PDFBoxResourceLoader.isReady()) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
-        chat.contextProvider = { budget -> buildChatContext(budget) }
-        chat.saveNote = { saveChatNote(it) }
-        search.searcher = { q, limit -> searchBook(q, limit) }
-        search.open = { hit -> openSearchHit(hit) }
-        computeResume()
-        scope.launch {
-            library.remoteOffers.collect { _remoteOffer.value = it[initialBook.id.uppercase()] }
-        }
-        library.update(_book.value)
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                pdDocument = PDDocument.load(pdfFile)
-                sampleWordsPerPage()
-            }
-        }
-    }
 
     fun start() {
         tracker.begin(bookID = _book.value.id, position = _pageIndex.value.toDouble() * wordsPerPageAvg)
@@ -1344,6 +1324,28 @@ class PDFReaderModel(
             budget = budget,
             label = "Sayfa ${upto + 1}/$pageCount"
         )
+    }
+
+    // init, tüm alanlar (StateFlow dahil) tanımlandıktan sonra çalışmalı; yoksa null NPE olur.
+    init {
+        if (!PDFBoxResourceLoader.isReady()) {
+            PDFBoxResourceLoader.init(context.applicationContext)
+        }
+        chat.contextProvider = { budget -> buildChatContext(budget) }
+        chat.saveNote = { saveChatNote(it) }
+        search.searcher = { q, limit -> searchBook(q, limit) }
+        search.open = { hit -> openSearchHit(hit) }
+        computeResume()
+        scope.launch {
+            library.remoteOffers.collect { _remoteOffer.value = it[initialBook.id.uppercase()] }
+        }
+        library.update(_book.value)
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                pdDocument = PDDocument.load(pdfFile)
+                sampleWordsPerPage()
+            }
+        }
     }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
@@ -160,6 +161,7 @@ fun LibraryView(
     var tagBook by remember { mutableStateOf<Book?>(null) }
     var editBook by remember { mutableStateOf<Book?>(null) }
     var wrapBook by remember { mutableStateOf<Book?>(null) }
+    var previewBook by remember { mutableStateOf<Book?>(null) }
     var showArticleDialog by remember { mutableStateOf(false) }
     var articleUrl by remember { mutableStateOf("") }
     var addMenu by remember { mutableStateOf(false) }
@@ -358,6 +360,7 @@ fun LibraryView(
                             onEditTags = { tagBook = book },
                             onEditInfo = { editBook = book },
                             onWrapUp = { wrapBook = book },
+                            onPreview = { previewBook = book },
                             onFetchCover = {
                                 scope.launch {
                                     findingCoverId = book.id
@@ -503,6 +506,10 @@ fun LibraryView(
                 TextButton(onClick = { bookToDelete = null }) { Text("Vazgeç") }
             }
         )
+    }
+
+    previewBook?.let { b ->
+        com.kursat.reader.ui.shared.BookPreviewHost(book = b, onDone = { previewBook = null })
     }
 
     wrapBook?.let { b ->
@@ -785,6 +792,7 @@ fun BookCardItem(
     onEditTags: () -> Unit,
     onEditInfo: () -> Unit,
     onWrapUp: () -> Unit,
+    onPreview: () -> Unit,
     onFetchCover: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -915,6 +923,16 @@ fun BookCardItem(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false }
         ) {
+            if (!book.isRemoteOnly) {
+                DropdownMenuItem(
+                    text = { Text("Bu kitap ne hakkında?") },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onPreview()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Kitap karnesi") },
                 leadingIcon = { Icon(Icons.Default.BarChart, contentDescription = null) },

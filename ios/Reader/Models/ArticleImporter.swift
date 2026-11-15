@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 /// Web makalesini indirip ana metnini ayıklar ve tek bölümlük bir EPUB dosyasına çevirir.
 /// Böylece makale de kitaplıkta açılır: çeviri, vurgu, kelime defteri ve sohbet araçları aynen çalışır.
@@ -18,9 +19,17 @@ enum ArticleImporter {
     }
 
     struct Block {
-        enum Kind { case heading(Int), paragraph, quote, item, pre }
+        enum Kind { case heading(Int), paragraph, quote, item, pre, image }
         var kind: Kind
-        var text: String
+        var text: String      // .image için alternatif metin
+        var src: String? = nil // .image için mutlak adres
+    }
+
+    /// Makaleye gömülecek indirilmiş görsel.
+    struct ImageAsset {
+        var file: String
+        var mime: String
+        var data: Data
     }
 
     struct Article {
@@ -67,8 +76,66 @@ enum ArticleImporter {
         let data = try Data(contentsOf: tmp)
         try? FileManager.default.removeItem(at: tmp)
         let html = decode(data, response: resp)
-        let article = try await Task.detached(priority: .userInitiated) { try parse(html: html, url: url) }.value
-        return try await Task.detached(priority: .userInitiated) { try writeEPUB(article) }.value
+        let article: Article
+        do {
+            article = try await Task.detached(priority: .userInitiated) { try parse(html: html, url: url) }.value
+        } catch ArticleError.empty {
+            // JavaScript ile çizilen sayfalar (SPA): gizli bir WebView ile render edip tekrar dene
+            guard let rendered = await WebRenderer.renderedHTML(of: url) else { throw ArticleError.empty }
+            article = try await Task.detached(priority: .userInitiated) { try parse(html: rendered, url: url) }.value
+        }
+        let assets = await downloadImages(article)
+        return try await Task.detached(priority: .userInitiated) { try writeEPUB(article, images: assets) }.value
+    }
+
+    // MARK: - Görseller
+
+    private static let maxImages = 40
+    private static let maxImageBytes = 10_000_000
+
+    private static func imageExt(mime: String, url: URL) -> String? {
+        switch mime {
+        case "image/jpeg", "image/jpg": return "jpg"
+        case "image/png": return "png"
+        case "image/webp": return "webp"
+        case "image/gif": return "gif"
+        case "image/svg+xml": return "svg"
+        case "image/avif": return "avif"
+        default: return nil
+        }
+    }
+
+    /// Bloklardaki görselleri indirir. Devasa boyutlu (w=3840 gibi) CDN adreslerini 1600 piksele indirir.
+    private static func downloadImages(_ a: Article) async -> [String: ImageAsset] {
+        let srcs = Array(NSOrderedSet(array: a.blocks.compactMap { $0.src })).compactMap { $0 as? String }.prefix(maxImages)
+        var result: [String: ImageAsset] = [:]
+        await withTaskGroup(of: (String, Data, String)?.self) { group in
+            for src in srcs {
+                group.addTask {
+                    guard var comps = URLComponents(string: src) else { return nil }
+                    if var items = comps.queryItems,
+                       let i = items.firstIndex(where: { $0.name == "w" }), let w = Int(items[i].value ?? ""), w > 1600 {
+                        items[i].value = "1600"; comps.queryItems = items
+                    }
+                    guard let url = comps.url else { return nil }
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 30
+                    req.setValue(a.url.absoluteString, forHTTPHeaderField: "Referer")
+                    guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                          let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          data.count > 0, data.count <= maxImageBytes else { return nil }
+                    let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().split(separator: ";").first.map(String.init) ?? ""
+                    return (src, data, mime)
+                }
+            }
+            var n = 0
+            for await item in group {
+                guard let (src, data, mime) = item, let url = URL(string: src), let ext = imageExt(mime: mime, url: url) else { continue }
+                n += 1
+                result[src] = ImageAsset(file: "images/img\(n).\(ext)", mime: mime == "image/jpg" ? "image/jpeg" : mime, data: data)
+            }
+        }
+        return result
     }
 
     /// İndirilen PDF/EPUB için dosya adı: Content-Disposition, yoksa adresin son parçası.
@@ -115,6 +182,28 @@ enum ArticleImporter {
         HTMLText.plain(from: s).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    private static func attr(_ name: String, in attrs: String) -> String? {
+        firstMatch("(?:^|\\s)" + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)')"#, in: attrs).map { HTMLText.plain(from: $0) }
+            ?? firstMatch("(?:^|\\s)" + name + #"\s*=\s*(?:"([^"]*)"|'([^']*)')"#, in: attrs, group: 2).map { HTMLText.plain(from: $0) }
+    }
+
+    /// <img> etiketinden görsel bloğu üretir; ikon/piksel gibi küçük ya da satır içi görselleri atlar.
+    private static func imageBlock(attrs: String, base: URL) -> Block? {
+        var raw = attr("src", in: attrs) ?? attr("data-src", in: attrs) ?? ""
+        if raw.isEmpty || raw.hasPrefix("data:") {
+            // srcset'in ilk adresi
+            if let set = attr("srcset", in: attrs) ?? attr("data-srcset", in: attrs),
+               let first = set.split(separator: ",").first?.split(separator: " ").first { raw = String(first) }
+        }
+        guard !raw.isEmpty, !raw.hasPrefix("data:"), let abs = URL(string: raw, relativeTo: base)?.absoluteURL,
+              abs.scheme == "http" || abs.scheme == "https" else { return nil }
+        for k in ["width", "height"] {
+            if let v = attr(k, in: attrs), let d = Double(v), d < 120 { return nil }
+        }
+        let alt = clean(attr("alt", in: attrs) ?? "")
+        return Block(kind: .image, text: alt, src: abs.absoluteString)
+    }
+
     static func parse(html: String, url: URL) throws -> Article {
         var title = meta("og:title", in: html) ?? firstMatch(#"<title[^>]*>([\s\S]*?)</title>"#, in: html) ?? url.host ?? "Makale"
         title = clean(title)
@@ -124,7 +213,7 @@ enum ArticleImporter {
         // Gürültüyü at: yorumlar, betikler, gezinme, başlık/altlık, yan içerik, formlar, görsel bloklar
         var s = html.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: " ", options: .regularExpression)
         s = s.replacingOccurrences(
-            of: #"<(script|style|noscript|svg|iframe|form|nav|header|footer|aside|figure|button|select|template)\b[\s\S]*?</\1\s*>"#,
+            of: #"<(script|style|noscript|svg|iframe|form|nav|header|footer|aside|figcaption|button|select|template)\b[\s\S]*?</\1\s*>"#,
             with: " ", options: [.regularExpression, .caseInsensitive])
 
         // Ana içerik: en uzun <article>, yoksa <main>, yoksa <body>
@@ -137,12 +226,19 @@ enum ArticleImporter {
         }
         let root = longest("article") ?? longest("main") ?? longest("body") ?? s
 
-        guard let re = try? NSRegularExpression(pattern: #"<(h[1-6]|p|blockquote|pre|li)\b[^>]*>([\s\S]*?)</\1\s*>"#, options: [.caseInsensitive]) else {
+        guard let re = try? NSRegularExpression(pattern: #"<(h[1-6]|p|blockquote|pre|li)\b[^>]*>([\s\S]*?)</\1\s*>|<img\b([^>]*)>"#, options: [.caseInsensitive]) else {
             throw ArticleError.empty
         }
         let ns = root as NSString
         var blocks: [Block] = []
         for m in re.matches(in: root, range: NSRange(location: 0, length: ns.length)) {
+            if m.range(at: 3).location != NSNotFound {
+                if let img = imageBlock(attrs: ns.substring(with: m.range(at: 3)), base: url) {
+                    if let last = blocks.last, last.src == img.src { continue }
+                    blocks.append(img)
+                }
+                continue
+            }
             let tag = ns.substring(with: m.range(at: 1)).lowercased()
             let inner = ns.substring(with: m.range(at: 2))
             var text: String
@@ -191,7 +287,7 @@ enum ArticleImporter {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
-    static func chapterXHTML(_ a: Article) -> String {
+    static func chapterXHTML(_ a: Article, images: [String: ImageAsset] = [:]) -> String {
         var body = "<h1>\(xml(a.title))</h1>\n"
         if !a.author.isEmpty { body += "<p><em>\(xml(a.author))</em></p>\n" }
         var inList = false
@@ -202,6 +298,10 @@ enum ArticleImporter {
             case .paragraph: body += "<p>\(xml(b.text))</p>\n"
             case .quote: body += "<blockquote><p>\(xml(b.text))</p></blockquote>\n"
             case .pre: body += "<pre>\(xml(b.text))</pre>\n"
+            case .image:
+                if let src = b.src, let img = images[src] {
+                    body += "<figure style=\"margin:1em 0;text-align:center\"><img src=\"\(img.file)\" alt=\"\(xml(b.text))\" style=\"max-width:100%;height:auto\"/></figure>\n"
+                }
             case .item:
                 if !inList { body += "<ul>\n"; inList = true }
                 body += "<li>\(xml(b.text))</li>\n"
@@ -218,7 +318,7 @@ enum ArticleImporter {
         """
     }
 
-    private static func writeEPUB(_ a: Article) throws -> URL {
+    private static func writeEPUB(_ a: Article, images: [String: ImageAsset] = [:]) throws -> URL {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("article-\(UUID().uuidString)")
         try fm.createDirectory(at: work.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
@@ -230,6 +330,12 @@ enum ArticleImporter {
           <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
         </container>
         """.write(to: work.appendingPathComponent("META-INF/container.xml"), atomically: true, encoding: .utf8)
+        let sortedImages = images.values.sorted { $0.file < $1.file }
+        if !sortedImages.isEmpty { try fm.createDirectory(at: work.appendingPathComponent("OEBPS/images"), withIntermediateDirectories: true) }
+        for img in sortedImages { try img.data.write(to: work.appendingPathComponent("OEBPS/" + img.file)) }
+        let manifestImages = sortedImages.enumerated().map {
+            "<item id=\"img\($0.offset + 1)\" href=\"\($0.element.file)\" media-type=\"\($0.element.mime)\"/>"
+        }.joined()
         try """
         <?xml version="1.0" encoding="UTF-8"?>
         <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
@@ -240,11 +346,11 @@ enum ArticleImporter {
             <dc:language>en</dc:language>
             <dc:source>\(xml(a.url.absoluteString))</dc:source>
           </metadata>
-          <manifest><item id="ch1" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
+          <manifest><item id="ch1" href="chapter.xhtml" media-type="application/xhtml+xml"/>\(manifestImages)</manifest>
           <spine><itemref idref="ch1"/></spine>
         </package>
         """.write(to: work.appendingPathComponent("OEBPS/content.opf"), atomically: true, encoding: .utf8)
-        try chapterXHTML(a).write(to: work.appendingPathComponent("OEBPS/chapter.xhtml"), atomically: true, encoding: .utf8)
+        try chapterXHTML(a, images: images).write(to: work.appendingPathComponent("OEBPS/chapter.xhtml"), atomically: true, encoding: .utf8)
 
         let safe = a.title.components(separatedBy: CharacterSet(charactersIn: "/\\:?*\"<>|\n")).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces).prefix(60)
@@ -254,4 +360,54 @@ enum ArticleImporter {
         try? fm.removeItem(at: work)
         return out
     }
+}
+
+/// Sayfayı gizli bir WKWebView'de yükleyip JavaScript'in çizdiği son HTML'i döner.
+/// Düz indirmede metin bulunamayan (istemci tarafında render edilen) siteler için yedek yoldur.
+@MainActor
+private final class WebRenderer: NSObject, WKNavigationDelegate {
+    private var webView: WKWebView?
+    private var loaded: CheckedContinuation<Bool, Never>?
+
+    static func renderedHTML(of url: URL) async -> String? {
+        await WebRenderer().render(url)
+    }
+
+    private func render(_ url: URL) async -> String? {
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        wv.customUserAgent = "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        wv.navigationDelegate = self
+        webView = wv
+        defer { wv.navigationDelegate = nil; wv.stopLoading(); webView = nil }
+
+        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            loaded = c
+            wv.load(URLRequest(url: url, timeoutInterval: 30))
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                self?.finish(false)
+            }
+        }
+        guard ok else { return nil }
+
+        // İçerik yüklenip metin uzunluğu durulana kadar bekle (en fazla ~15 sn)
+        var last = -1, stable = 0
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let len = (try? await wv.evaluateJavaScript("(document.body && document.body.innerText || '').length")) as? Int ?? 0
+            if len > 800 && len == last { stable += 1; if stable >= 2 { break } } else { stable = 0 }
+            last = len
+        }
+        return try? await wv.evaluateJavaScript("document.documentElement.outerHTML") as? String
+    }
+
+    private func finish(_ ok: Bool) {
+        guard let c = loaded else { return }
+        loaded = nil
+        c.resume(returning: ok)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(true) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(false) }
 }

@@ -58,6 +58,17 @@ final class AIAssistant: ObservableObject {
         }
     }
 
+    /// İstek göndermeden paneli bir hata mesajıyla açar.
+    func fail(title: String, message: String) {
+        cancel()
+        lastRequest = nil
+        vocabDraft = nil
+        self.title = title
+        text = ""
+        error = message
+        isPresented = true
+    }
+
     func retry() {
         if let r = lastRequest { start(r) }
     }
