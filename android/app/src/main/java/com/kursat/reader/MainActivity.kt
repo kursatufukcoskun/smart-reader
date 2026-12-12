@@ -66,6 +66,8 @@ class ReaderApplication : Application() {
     lateinit var vocab: VocabStore
     lateinit var bookmarks: BookmarkStore
     lateinit var tracker: ReadingTracker
+    lateinit var knownWords: com.kursat.reader.model.KnownWordStore
+    lateinit var bookCards: com.kursat.reader.model.BookCardStore
     lateinit var sync: SyncManager
 
     override fun onCreate() {
@@ -80,6 +82,13 @@ class ReaderApplication : Application() {
         vocab = VocabStore()
         bookmarks = BookmarkStore()
         tracker = ReadingTracker(this)
+        knownWords = com.kursat.reader.model.KnownWordStore()
+        bookCards = com.kursat.reader.model.BookCardStore()
+        vocab.onMastered = { e ->
+            val sample = (e.paragraph + " " + e.word).take(600)
+            val lang = (com.kursat.reader.model.LanguageDetect.detect(sample) ?: com.kursat.reader.model.TargetLanguage.en).code
+            knownWords.mark(lang, listOf(e.word))
+        }
         sync = SyncManager(
             context = this,
             library = library,
@@ -87,7 +96,9 @@ class ReaderApplication : Application() {
             vocab = vocab,
             bookmarks = bookmarks,
             tracker = tracker,
-            settings = settings
+            settings = settings,
+            knownWords = knownWords,
+            bookCards = bookCards
         )
         NotificationScheduler.refresh(this, settings, tracker, vocab)
         WidgetBridge.push(this, library, tracker, settings)

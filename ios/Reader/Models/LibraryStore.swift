@@ -114,6 +114,9 @@ final class LibraryStore: ObservableObject {
         var scrollFraction: Double
         var progress: Double
         var updatedAt: Date
+        /// Diğer cihazın adı ve o konumdaki kısa metin (varsa).
+        var device: String?
+        var snippet: String?
     }
 
     /// Başka cihazda daha yeni bir konum var ve yerelden anlamlı biçimde farklı: kullanıcıya sorulur.
@@ -156,6 +159,54 @@ final class LibraryStore: ObservableObject {
         b.recomputeProgress()
         books[i] = b
         scheduleSave()
+    }
+
+    var allCollections: [String] {
+        Array(Set(books.flatMap { $0.collections ?? [] })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    var allSeries: [String] {
+        Array(Set(books.compactMap(\.series))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Serideki kitaplar sıraya göre (sırası olmayanlar sonda, başlığa göre).
+    func booksInSeries(_ series: String) -> [Book] {
+        books.filter { $0.series?.caseInsensitiveCompare(series) == .orderedSame }.sorted { a, b in
+            switch (a.seriesIndex, b.seriesIndex) {
+            case let (x?, y?) where x != y: return x < y
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+            }
+        }
+    }
+
+    /// Seride, okumaya devam edilecek ilk bitmemiş kitap (tamamı bittiyse nil).
+    func nextInSeries(_ series: String) -> Book? { booksInSeries(series).first { !$0.isFinished } }
+
+    func setSeries(_ id: UUID, series: String?, index: Double?) {
+        guard var b = book(id) else { return }
+        let s = (series ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        b.series = s.isEmpty ? nil : s
+        b.seriesIndex = s.isEmpty ? nil : index
+        b.tagsUpdatedAt = Date()
+        update(b)
+    }
+
+    func setCollections(_ id: UUID, _ collections: [String]) {
+        guard var b = book(id) else { return }
+        b.collections = collections.isEmpty ? nil : collections
+        b.tagsUpdatedAt = Date()
+        update(b)
+    }
+
+    /// Çakışma ekranı için konumdaki kısa metni kaydeder (ilerleme damgasına dokunmaz).
+    func setSnippet(_ id: UUID, _ text: String) {
+        guard var b = book(id) else { return }
+        let t = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
+        guard !t.isEmpty, t != b.snippet else { return }
+        b.snippet = t
+        update(b)
     }
 
     var allTags: [String] {
@@ -234,6 +285,9 @@ final class LibraryStore: ObservableObject {
                     books[i].author = e.author
                     books[i].tags = (e.tags ?? []).isEmpty ? nil : e.tags
                     books[i].tagsUpdatedAt = e.updatedAt
+                    books[i].series = e.series
+                    books[i].seriesIndex = e.seriesIndex
+                    books[i].collections = (e.collections ?? []).isEmpty ? nil : e.collections
                 }
             } else {
                 var b = Book(title: e.title, kind: Book.Kind(rawValue: e.kind) ?? .epub)
@@ -243,6 +297,9 @@ final class LibraryStore: ObservableObject {
                 b.chapterWords = e.chapterWords
                 b.pagesTotal = e.pagesTotal
                 b.tags = (e.tags ?? []).isEmpty ? nil : e.tags
+                b.series = e.series
+                b.seriesIndex = e.seriesIndex
+                b.collections = (e.collections ?? []).isEmpty ? nil : e.collections
                 b.tagsUpdatedAt = e.updatedAt > e.addedAt ? e.updatedAt : nil
                 b.remoteOnly = true
                 b.idChecked = true
@@ -303,6 +360,8 @@ final class LibraryStore: ObservableObject {
             book.addedAt = old.addedAt; book.tags = old.tags; book.tagsUpdatedAt = old.tagsUpdatedAt
             book.position = old.position; book.scrollFraction = old.scrollFraction
             book.progressUpdatedAt = old.progressUpdatedAt; book.lastOpened = old.lastOpened
+            book.series = book.series ?? old.series; book.seriesIndex = book.seriesIndex ?? old.seriesIndex
+            book.collections = old.collections
             book.recomputeProgress()
             books.removeAll { $0.id == old.id }
         }
@@ -369,6 +428,8 @@ enum BookImporter {
                 let pkg = try EPUBPackage.load(from: root)
                 if !pkg.title.isEmpty { book.title = pkg.title }
                 book.author = pkg.author
+                book.series = pkg.series
+                book.seriesIndex = pkg.seriesIndex
                 contentID = BookIdentity.epubID(opf: pkg.opfURL)
                 book.chapterWords = pkg.spine.map { HTMLText.extract(from: $0.url).split(whereSeparator: \.isWhitespace).count }
                 book.recomputeProgress()

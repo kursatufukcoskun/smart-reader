@@ -47,7 +47,13 @@ data class Book(
     /** Etiketler en son ne zaman değişti (senkron için) */
     val tagsUpdatedAt: String? = null,
     /** Kitap bulutta var ama bu cihaza henüz indirilmedi */
-    val remoteOnly: Boolean? = null
+    val remoteOnly: Boolean? = null,
+    /** Seri adı ve serideki sırası; koleksiyonlar etiketlerden ayrı, elle düzenlenen raflardır. */
+    val series: String? = null,
+    val seriesIndex: Double? = null,
+    val collections: List<String>? = null,
+    /** Kaldığın konumdaki kısa metin (≤120 karakter): cihazlar arası konum çakışmasında gösterilir. */
+    val snippet: String? = null
 ) {
     companion object {
         const val WORDS_PER_PAGE = 250.0
@@ -58,7 +64,8 @@ data class Book(
     /** Senkron için kitaplık kaydı. */
     fun syncEntry(): LibraryEntry = LibraryEntry(
         id = id.uppercase(), title = title, author = author, kind = kind.name, addedAt = addedAt,
-        updatedAt = tagsUpdatedAt ?: addedAt, tags = tags, chapterWords = chapterWords, pagesTotal = pagesTotal
+        updatedAt = tagsUpdatedAt ?: addedAt, tags = tags, chapterWords = chapterWords, pagesTotal = pagesTotal,
+        series = series, seriesIndex = seriesIndex, collections = collections
     )
 
     val totalWords: Int
@@ -143,7 +150,10 @@ data class LibraryEntry(
     val updatedAt: String,
     val tags: List<String>? = null,
     val chapterWords: List<Int>? = null,
-    val pagesTotal: Int? = null
+    val pagesTotal: Int? = null,
+    val series: String? = null,
+    val seriesIndex: Double? = null,
+    val collections: List<String>? = null
 )
 
 object IsoDate {

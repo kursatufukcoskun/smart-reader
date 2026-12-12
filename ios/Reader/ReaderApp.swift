@@ -8,6 +8,8 @@ struct ReaderApp: App {
     @StateObject private var vocab = VocabStore()
     @StateObject private var highlights = HighlightStore()
     @StateObject private var bookmarks = BookmarkStore()
+    @StateObject private var knownWords = KnownWordStore()
+    @StateObject private var bookCards = BookCardStore()
     @StateObject private var tracker = ReadingTracker()
     @StateObject private var sync = SyncManager()
     @Environment(\.scenePhase) private var scenePhase
@@ -15,6 +17,15 @@ struct ReaderApp: App {
     init() {
         FontInstaller.install()
         IDMigration.run()
+    }
+
+    /// Kelime kartı pekişince (aralık ≥ 16 gün) kelimeyi dil öğrenme modunda "bilinen" say.
+    private func wireMastery() {
+        vocab.onMastered = { [knownWords] e in
+            let sample = String((e.paragraph + " " + e.word).prefix(600))
+            let lang = (LanguageDetect.detect(sample) ?? .en).rawValue
+            knownWords.mark(lang, [e.word])
+        }
     }
 
     var body: some Scene {
@@ -25,9 +36,11 @@ struct ReaderApp: App {
                 .environmentObject(vocab)
                 .environmentObject(highlights)
                 .environmentObject(bookmarks)
+                .environmentObject(knownWords)
+                .environmentObject(bookCards)
                 .environmentObject(tracker)
                 .environmentObject(sync)
-                .onAppear { settings.applySystem(dark: SystemAppearance.isDark) }
+                .onAppear { settings.applySystem(dark: SystemAppearance.isDark); wireMastery() }
                 .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in
                     settings.applySystem(dark: SystemAppearance.isDark)
                 }
@@ -43,13 +56,13 @@ struct ReaderApp: App {
                     case .inactive:
                         // Mac'te pencere kapanınca uygulama arka plana düşmeyebilir; veriyi şimdiden yaz
                         #if targetEnvironment(macCatalyst)
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); tracker.save()
                         #endif
                     case .active:
                         settings.applySystem(dark: SystemAppearance.isDark)
                         sync.syncSoon()
                     case .background:
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); tracker.save()
                         Task { await NotificationScheduler.refresh(settings: settings, tracker: tracker, vocab: vocab) }
                         WidgetBridge.update(library: library, tracker: tracker, settings: settings)
                         sync.syncSoon(inBackgroundTask: true)

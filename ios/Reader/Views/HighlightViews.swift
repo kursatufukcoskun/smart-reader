@@ -183,6 +183,9 @@ struct HighlightsView: View {
     @State private var search = ""
     @State private var editing: Highlight?
     @State private var openBook: UUID?
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var quoteItems: [QuoteItem]?
 
     private var filtered: [Highlight] {
         let tagged: Set<UUID>? = tag.map { t in Set(library.books.filter { ($0.tags ?? []).contains(t) }.map(\.id)) }
@@ -229,14 +232,24 @@ struct HighlightsView: View {
                 Section(g.title) {
                     ForEach(g.items) { h in
                         Button {
-                            store.pendingJump = h
-                            openBook = h.bookID
-                        } label: { HighlightRow(h: h) }
+                            if selecting {
+                                if selected.contains(h.id) { selected.remove(h.id) } else { selected.insert(h.id) }
+                            } else {
+                                store.pendingJump = h
+                                openBook = h.bookID
+                            }
+                        } label: {
+                            HStack {
+                                if selecting { Image(systemName: selected.contains(h.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.accentColor) }
+                                HighlightRow(h: h)
+                            }
+                        }
                             .buttonStyle(.plain)
                             .swipeActions(edge: .leading) {
                                 Button { editing = h } label: { Label("Düzenle", systemImage: "pencil") }.tint(.orange)
                             }
                             .contextMenu {
+                                Button { quoteItems = [QuoteShare.item(for: h, library: library)] } label: { Label("Alıntı kartı", systemImage: "square.and.arrow.up") }
                                 Button { editing = h } label: { Label("Renk ve notu düzenle", systemImage: "pencil") }
                                 Button(role: .destructive) { store.delete([h.id]) } label: { Label("Sil", systemImage: "trash") }
                             }
@@ -265,6 +278,18 @@ struct HighlightsView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button { selecting.toggle(); selected = [] } label: { Image(systemName: selecting ? "xmark" : "checklist") }
+                    .accessibilityLabel("Seç (toplu alıntı kartı)")
+            }
+            if selecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Kart yap (\(selected.count))") {
+                        quoteItems = store.items.filter { selected.contains($0.id) }.map { QuoteShare.item(for: $0, library: library) }
+                    }
+                    .disabled(selected.isEmpty)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { synthesize() } label: { Image(systemName: "sparkles") }
                     .disabled(filtered.isEmpty)
                     .accessibilityLabel("Yapay zekâ ile sentezle")
@@ -277,6 +302,9 @@ struct HighlightsView: View {
             }
         }
         .aiSheet(ai)
+        .sheet(isPresented: Binding(get: { quoteItems != nil }, set: { if !$0 { quoteItems = nil; selecting = false; selected = [] } })) {
+            if let qi = quoteItems { QuoteCardSheet(items: qi).presentationDetents([.large]) }
+        }
         .navigationDestination(item: $openBook) { id in ReaderContainer(bookID: id) }
         .sheet(item: $editing) { h in
             HighlightEditor(draft: h, focusNote: false,

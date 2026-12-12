@@ -262,6 +262,13 @@ final class ReaderSettings: ObservableObject {
     /// Çevrilerek okunan paragrafın çevirisini sayfaya da ekle (sayfa düzenini kaydırır, varsayılan kapalı)
     @Published var ttsShowInPage: Bool { didSet { d.set(ttsShowInPage, forKey: "ttsShowInPage") } }
 
+    /// Hız okuma (RSVP) hızı, kelime/dk
+    @Published var rsvpWpm: Int { didSet { d.set(rsvpWpm, forKey: "rsvpWpm") } }
+    /// Dil öğrenme modu: ipuçları ve zor kelimeler seviyeye (CEFR) göre seçilir; bilinen kelimeler elenir.
+    @Published var learnMode: Bool { didSet { d.set(learnMode, forKey: "learnMode") } }
+    @Published var learnAuto: Bool { didSet { d.set(learnAuto, forKey: "learnAuto") } }
+    @Published var learnLevel: String { didSet { d.set(learnLevel, forKey: "learnLevel") } }
+
     /// Seslendirmenin gerçek dili.
     var ttsLanguage: TargetLanguage { TargetLanguage(rawValue: ttsLanguageCode) ?? targetLanguage }
 
@@ -289,6 +296,10 @@ final class ReaderSettings: ObservableObject {
         geminiTTSModel = d.string(forKey: "geminiTTSModel") ?? "gemini-3.8-flash-tts"
         ttsBudgetUSD = d.object(forKey: "ttsBudgetUSD") as? Double ?? 10
         ttsShowInPage = d.bool(forKey: "ttsShowInPage")
+        rsvpWpm = d.object(forKey: "rsvpWpm") as? Int ?? 300
+        learnMode = d.bool(forKey: "learnMode")
+        learnAuto = d.bool(forKey: "learnAuto")
+        learnLevel = d.string(forKey: "learnLevel") ?? "B1"
         readingMode = ReadingMode(rawValue: d.string(forKey: "readingMode") ?? "") ?? .scroll
         edgeTap = d.bool(forKey: "edgeTap")
         keepAwake = d.object(forKey: "keepAwake") as? Bool ?? true

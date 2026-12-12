@@ -216,6 +216,22 @@ fun EPUBReaderView(
     val glossesHidden by model.glossesHidden.collectAsState()
     val isGlossing by model.isGlossing.collectAsState()
     val openChat by model.openChat.collectAsState()
+    val rsvpOpen by model.extras.rsvpOpen.collectAsState()
+    val glossTap by model.extras.glossTap.collectAsState()
+    val cardsOpen by model.extras.cardsOpen.collectAsState()
+    val cardsFocus by model.extras.cardsFocus.collectAsState()
+    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
+    var showCards by remember { mutableStateOf(false) }
+    var conflictFor by remember { mutableStateOf<String?>(null) }
+    var showConflict by remember { mutableStateOf(false) }
+    LaunchedEffect(remoteOffer) {
+        val o = remoteOffer
+        if (o != null && o.updatedAt != conflictFor) {
+            conflictFor = o.updatedAt
+            showConflict = true
+        }
+    }
+    LaunchedEffect(cardsOpen) { if (cardsOpen) showCards = true }
 
     var chrome by remember { mutableStateOf(false) }
     com.kursat.reader.ui.shared.ImmersiveBars(hidden = !chrome)
@@ -341,6 +357,10 @@ fun EPUBReaderView(
                                     onClick = { showAiMenu = false; model.askBook(com.kursat.reader.ai.Prompts.cast) }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Kitap kartları") },
+                                    onClick = { showAiMenu = false; showCards = true }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Karakter ve ilişki haritası") },
                                     onClick = { showAiMenu = false; model.showRelationMap() }
                                 )
@@ -385,6 +405,11 @@ fun EPUBReaderView(
                                 DropdownMenuItem(
                                     text = { Text("Sesli oku" + if (speechStateTop != com.kursat.reader.speech.SpeechController.State.idle) "  ✓" else "") },
                                     onClick = { showOverflow = false; model.toggleSpeech() }
+                                )
+                                DropdownMenuItem(text = { Text("Hız okuma") }, onClick = { showOverflow = false; model.extras.openRsvp() })
+                                DropdownMenuItem(
+                                    text = { Text("Dil öğrenme modu" + if (settingsState.learnMode) "  ✓" else "") },
+                                    onClick = { showOverflow = false; settings.update { it.copy(learnMode = !it.learnMode) } }
                                 )
                                 DropdownMenuItem(text = { Text("Görünüm ve yazı") }, onClick = { showOverflow = false; showTheme = true })
                                 HorizontalDivider()
@@ -517,7 +542,9 @@ fun EPUBReaderView(
                     onTranslate = { model.perform(SelectionAction.translateParagraph) },
                     onHighlight = { model.perform(SelectionAction.highlight) },
                     onNote = { model.perform(SelectionAction.note) },
-                    onGrammar = { model.perform(SelectionAction.grammar) }
+                    onGrammar = { model.perform(SelectionAction.grammar) },
+                    onCard = { model.perform(SelectionAction.card) },
+                    onKnown = if (settingsState.learnMode) { { model.perform(SelectionAction.known) } } else null
                 )
             }
 
@@ -645,6 +672,51 @@ fun EPUBReaderView(
     }
 
     AIPanelSheet(ai = model.ai, vocab = vocab)
+
+    if (rsvpOpen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { model.extras.closeRsvp(model.book.value.scrollFraction) },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)
+        ) {
+            RsvpOverlay(
+                settings = settings,
+                loadWords = { model.extras.rsvpWords() },
+                nextChapter = { model.extras.rsvpNextChapter() },
+                onProgress = { model.extras.rsvpProgress(it) },
+                onClose = { model.extras.closeRsvp(it) }
+            )
+        }
+    }
+    glossTap?.let { t ->
+        GlossTapSheet(
+            tap = t,
+            onKnow = { model.extras.knowGlossWord(t) },
+            onVocab = { model.extras.addGlossToVocab(t) },
+            onDismiss = { model.extras.dismissGlossTap() }
+        )
+    }
+    if (showCards) {
+        BookCardsSheet(
+            bookID = book.id,
+            store = appCtx.bookCards,
+            chapter = chapterIndex,
+            onUpdate = { model.extras.updateBookCards() },
+            focusId = cardsFocus,
+            onDismiss = { showCards = false; model.extras.cardsOpen.value = false; model.extras.cardsFocus.value = null }
+        )
+    }
+    if (showConflict) {
+        val lp = model.extras.localPos()
+        val rp = model.extras.remotePos()
+        if (rp != null) {
+            PositionConflictDialog(
+                local = lp,
+                remote = rp,
+                onChoice = { c -> showConflict = false; model.extras.resolve(c) },
+                onDismiss = { showConflict = false }
+            )
+        } else showConflict = false
+    }
 
     if (showChat) {
         BookChatSheet(
@@ -875,6 +947,7 @@ fun HighlightEditorSheet(
     var note by remember(initial.id) { mutableStateOf(initial.note) }
     val appCtx = LocalContext.current.applicationContext
     val cardScope = androidx.compose.runtime.rememberCoroutineScope()
+    var showQuoteCard by remember(initial.id) { mutableStateOf(false) }
     var makingCard by remember(initial.id) { mutableStateOf(false) }
     var cardInfo by remember(initial.id) { mutableStateOf<String?>(null) }
 
@@ -957,12 +1030,16 @@ fun HighlightEditorSheet(
                     .height(140.dp)
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                androidx.compose.material3.OutlinedButton(onClick = {
+                androidx.compose.material3.OutlinedButton(onClick = { showQuoteCard = true }) { Text("Alıntı kartı…") }
+                if (showQuoteCard) {
                     val app = appCtx as? com.kursat.reader.ReaderApplication
-                    val author = app?.library?.book(initial.bookID)?.author.orEmpty()
-                    val theme = app?.settings?.current?.theme ?: com.kursat.reader.model.ReaderTheme.light
-                    com.kursat.reader.ui.shared.QuoteCard.share(appCtx, initial.text, initial.bookTitle, author, theme)
-                }) { Text("Alıntı kartı olarak paylaş") }
+                    val bk = app?.library?.book(initial.bookID)
+                    com.kursat.reader.ui.shared.QuoteCardSheet(
+                        items = listOf(com.kursat.reader.ui.shared.QuoteItem(initial.text, initial.bookTitle, bk?.author.orEmpty(), note, bk?.let { com.kursat.reader.model.Paths.cover(it) })),
+                        theme = app?.settings?.current?.theme ?: com.kursat.reader.model.ReaderTheme.light,
+                        onDismiss = { showQuoteCard = false }
+                    )
+                }
                 androidx.compose.material3.OutlinedButton(onClick = { makeCard() }, enabled = !makingCard) {
                     Text(if (makingCard) "Kart hazırlanıyor…" else "Bu vurgudan kart yap")
                 }

@@ -7,6 +7,7 @@ Yapay zekâ destekli, kişisel kullanım için geliştirilmiş **EPUB / PDF okuy
 | iPad / iOS (17+) | Swift, SwiftUI, WidgetKit | [`ios/`](ios) |
 | Mac (Mac Catalyst, iPad kodundan) | aynı SwiftUI kodu | [`ios/`](ios) |
 | Android (minSdk 26) | Kotlin, Jetpack Compose, Material 3 | [`android/`](android) |
+| Linux (masaüstü) | Flutter, gömülü Chromium (EPUB), PDFium (PDF) | [`linux/`](linux) |
 
 Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](SYNC.md)); böylece kitaplık, vurgular, kelime defteri ve okuma ilerlemesi cihazlar arasında eşlenir.
 
@@ -62,6 +63,13 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - **Yapay zekâ kısayolları:** "Şimdiye kadar ne oldu?", karakter/kavram rehberi ve seçili kelime için "Kim/Ne bu?" (hepsi yalnızca okuduğun kısma dayanır, spoiler yok); vurgular ekranında etikete göre süzüp yapay zekâ ile sentez
 - **Sesli okuma uyku zamanlayıcısı:** 15/30/45/60 dk ya da bölüm sonunda durdur
 - **Atlama çubuğu:** içindekiler/yer imi/vurgu/arama/dipnot ile bir yere atlayınca "Kalıcı olsun mu?" sorulur; "Geri dön" atlamadan önceki yere götürür (kitap kapansa da saklanır, çubuk sürüklenebilir)
+- **Aralıklı tekrar (FSRS-4.5):** kelime/kart tekrarı gerçek bir zamanlayıcıyla; düğmelerin altında bir sonraki aralık görünür. Eski cihazlar için `box`/`dueAt` güncel tutulur; aralık ≥16 gün olan kelime dil öğrenme modunda "bilinen" sayılır
+- **Seri ve koleksiyonlar:** EPUB'dan (Calibre / EPUB 3) seri otomatik okunur; kitaplıkta seri/koleksiyon süzgeci, bilgileri düzenlemede elle atama, "seride sıradaki"
+- **Konum çakışması:** diğer cihazda farklı yerdeysen iki konum (bölüm/sayfa, yüzde, cihaz, zaman, kısa metin) yan yana gösterilir: Oraya geç / Oraya geç + buraya yer imi / Burada kal
+- **Hız okuma (RSVP):** kelimeler tek tek odak harfi etrafında, ayarlanabilir WPM; noktalamada bekler, bölüm/sayfa sonunda devam eder, konumu kaydeder
+- **Zengin alıntı kartları:** çoklu şablon, yazı tipi/arka plan seçenekleri ve kitap/yazar bilgisiyle paylaşılabilir görsel
+- **Dil öğrenme modu:** CEFR seviyesine göre zor kelime ipuçları (otomatik), "biliyorum" ile bilinen kelimeleri eleme (`known-words.json` ile senkron), ipucuna dokunup deftere ekleme
+- **Kitap kartları:** karakter/yer/kavram/kurum kartları yapay zekâyla çıkarılır; spoiler korumalı (yalnızca okuduğun yere kadar), düzenlenebilir ve senkronlanır (`bookcards.json`)
 - Çeviri düzeni: altında, yan yana veya **yerine** (orijinal gizlenir, ikona dokununca orijinal görünür; EPUB)
 - Kelime defteri: Leitner (0–5 kutu) aralıklı tekrar, Anki uyumlu `.txt` dışa aktarma
 
@@ -90,6 +98,7 @@ smart-reader/
 │   ├── ReaderWidget/            # iOS widget
 │   └── Config/                  # Info.plist ve entitlements
 ├── android/                     # Android uygulaması (ayrıntı: android/README.md)
+├── linux/                       # Linux uygulaması, Flutter (ayrıntı: linux/README.md)
 ├── SYNC.md                      # Senkron biçimi (iOS ve Android için bağlayıcı sözleşme)
 └── ANDROID_PROMPT.md            # Android portu için hazırlanan görev tanımı
 ```
@@ -100,6 +109,12 @@ smart-reader/
 1. `ios/Reader.xcodeproj` dosyasını Xcode ile aç.
 2. `ios/Config/` altındaki entitlements ve Info.plist değerlerini kendi geliştirici hesabına göre ayarla (bundle ID, App Group, Google istemci kimliği).
 3. `Reader` şemasını seç ve iPad simülatöründe/cihazda çalıştır (iOS 17.0+).
+
+### Linux
+```bash
+cd linux && flutter run -d linux
+```
+Ayrıntılar ve Google Drive kurulumu için [`linux/README.md`](linux/README.md).
 
 ### Android
 Android Studio ile `android/` klasörünü aç veya komut satırından:

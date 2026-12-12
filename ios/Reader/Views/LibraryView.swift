@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 enum LibraryFilter: Hashable {
     case all, reading, unread, finished
     case tag(String)
+    case series(String)
+    case collection(String)
 
     var title: String {
         switch self {
@@ -12,6 +14,8 @@ enum LibraryFilter: Hashable {
         case .unread: return "Okunmadı"
         case .finished: return "Bitti"
         case .tag(let t): return t
+        case .series(let n): return n
+        case .collection(let n): return n
         }
     }
     func matches(_ b: Book) -> Bool {
@@ -21,6 +25,8 @@ enum LibraryFilter: Hashable {
         case .unread: return b.isUnread
         case .finished: return b.isFinished
         case .tag(let t): return b.tags?.contains(t) ?? false
+        case .series(let n): return b.series?.caseInsensitiveCompare(n) == .orderedSame
+        case .collection(let n): return b.collections?.contains(n) ?? false
         }
     }
 }
@@ -31,6 +37,8 @@ struct LibraryView: View {
     @EnvironmentObject var highlights: HighlightStore
     @EnvironmentObject var vocab: VocabStore
     @EnvironmentObject var bookmarks: BookmarkStore
+    @EnvironmentObject var knownWords: KnownWordStore
+    @EnvironmentObject var bookCards: BookCardStore
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var sync: SyncManager
     @State private var path = NavigationPath()
@@ -71,7 +79,8 @@ struct LibraryView: View {
     }
 
     private var visibleBooks: [Book] {
-        library.sortedBooks.filter { b in
+        if case .series(let n) = filter { return library.booksInSeries(n) }
+        return library.sortedBooks.filter { b in
             filter.matches(b) && (search.isEmpty
                 || b.title.localizedCaseInsensitiveContains(search)
                 || b.author.localizedCaseInsensitiveContains(search)
@@ -122,6 +131,9 @@ struct LibraryView: View {
                                 Button { wrapBook = book } label: { Label("Kitap karnesi", systemImage: "chart.bar.doc.horizontal") }
                                 Button { editBook = book } label: { Label("Bilgileri düzenle", systemImage: "pencil") }
                                 Button { tagBook = book } label: { Label("Etiketler", systemImage: "tag") }
+                                if let sn = book.series, let next = library.nextInSeries(sn), next.id != book.id {
+                                    Button { path.append(next.id) } label: { Label("Seride sıradaki: \(next.title)", systemImage: "forward.end") }
+                                }
                                 Button {
                                     Task {
                                         findingCover = book.id
@@ -171,7 +183,7 @@ struct LibraryView: View {
                 path.append(id)
             }
             .onAppear {
-                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, tracker: tracker, settings: settings)
+                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, knownWords: knownWords, bookCards: bookCards, tracker: tracker, settings: settings)
                 sync.syncSoon()
                 WidgetBridge.update(library: library, tracker: tracker, settings: settings)
             }
@@ -247,7 +259,7 @@ struct LibraryView: View {
                 Text("PDF ya da EPUB bağlantısıysa dosya olduğu gibi eklenir; web sayfasıysa makale metni ayıklanıp tek bölümlük bir kitap olarak eklenir.")
             }
             .sheet(item: $tagBook) { b in TagEditor(bookID: b.id).presentationDetents([.medium, .large]) }
-            .sheet(item: $editBook) { b in BookInfoEditor(book: b).presentationDetents([.medium]) }
+            .sheet(item: $editBook) { b in BookInfoEditor(book: b).presentationDetents([.medium, .large]) }
             .aiSheet(previewAI)
             .sheet(item: $wrapBook) { b in BookWrapUpView(book: b).presentationDetents([.large]) }
             .confirmationDialog(
@@ -280,9 +292,12 @@ struct LibraryView: View {
         highlights.deleteBook(b.id)
         vocab.deleteBook(b.id)
         bookmarks.deleteBook(b.id)
+        bookCards.deleteBook(b.id)
         library.deleteEverywhere(b)
         sync.syncSoon()
         if case .tag(let t) = filter, !library.allTags.contains(t) { filter = .all }
+        if case .series(let n) = filter, !library.allSeries.contains(n) { filter = .all }
+        if case .collection(let n) = filter, !library.allCollections.contains(n) { filter = .all }
     }
 
     private func remove(_ b: Book, withNotes: Bool) {
@@ -290,18 +305,24 @@ struct LibraryView: View {
             highlights.deleteBook(b.id)
             vocab.deleteBook(b.id)
             bookmarks.deleteBook(b.id)
+            bookCards.deleteBook(b.id)
         }
         library.delete(b)
         if case .tag(let t) = filter, !library.allTags.contains(t) { filter = .all }
+        if case .series(let n) = filter, !library.allSeries.contains(n) { filter = .all }
+        if case .collection(let n) = filter, !library.allCollections.contains(n) { filter = .all }
     }
 
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach([LibraryFilter.all, .reading, .unread, .finished] + library.allTags.map { LibraryFilter.tag($0) }, id: \.self) { f in
+                ForEach([LibraryFilter.all, .reading, .unread, .finished] + library.allTags.map { LibraryFilter.tag($0) }
+                        + library.allSeries.map { LibraryFilter.series($0) } + library.allCollections.map { LibraryFilter.collection($0) }, id: \.self) { f in
                     Button { withAnimation { filter = f } } label: {
                         HStack(spacing: 4) {
                             if case .tag = f { Image(systemName: "tag.fill").font(.caption2) }
+                            if case .series = f { Image(systemName: "books.vertical.fill").font(.caption2) }
+                            if case .collection = f { Image(systemName: "folder.fill").font(.caption2) }
                             Text(f.title)
                         }
                         .font(.subheadline.weight(.medium))
@@ -514,11 +535,17 @@ struct BookInfoEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var author: String
+    @State private var series: String
+    @State private var seriesIndex: String
+    @State private var collections: String
 
     init(book: Book) {
         self.book = book
         _title = State(initialValue: book.title)
         _author = State(initialValue: book.author)
+        _series = State(initialValue: book.series ?? "")
+        _seriesIndex = State(initialValue: book.seriesIndex.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "")
+        _collections = State(initialValue: (book.collections ?? []).joined(separator: ", "))
     }
 
     var body: some View {
@@ -526,6 +553,11 @@ struct BookInfoEditor: View {
             Form {
                 Section("Başlık") { TextField("Başlık", text: $title) }
                 Section("Yazar") { TextField("Yazar", text: $author) }
+                Section("Seri") {
+                    TextField("Seri adı", text: $series)
+                    TextField("Serideki sırası (1, 2, 2.5…)", text: $seriesIndex).keyboardType(.decimalPad)
+                }
+                Section("Koleksiyonlar (virgülle ayır)") { TextField("Koleksiyonlar", text: $collections) }
             }
             .navigationTitle("Bilgileri düzenle")
             .navigationBarTitleDisplayMode(.inline)
@@ -534,6 +566,8 @@ struct BookInfoEditor: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Kaydet") {
                         library.updateInfo(book.id, title: title, author: author)
+                        library.setSeries(book.id, series: series, index: Double(seriesIndex.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)))
+                        library.setCollections(book.id, collections.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
                         dismiss()
                     }
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -8,6 +8,8 @@ struct EPUBLoader: View {
     @EnvironmentObject var highlights: HighlightStore
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var bookmarks: BookmarkStore
+    @EnvironmentObject var knownWords: KnownWordStore
+    @EnvironmentObject var bookCards: BookCardStore
     @State private var model: EPUBReaderModel?
     @State private var error: String?
 
@@ -27,6 +29,8 @@ struct EPUBLoader: View {
                 let root = Paths.epubRoot(for: book)
                 let pkg = try await Task.detached { try EPUBPackage.load(from: root) }.value
                 let m = EPUBReaderModel(book: book, package: pkg, settings: settings, library: library, highlights: highlights, bookmarks: bookmarks, tracker: tracker)
+                m.knownWords = knownWords
+                m.bookCards = bookCards
                 if let h = highlights.pendingJump, h.bookID == book.id {
                     highlights.pendingJump = nil
                     m.jumpAfterOpen(h)
@@ -44,6 +48,10 @@ struct EPUBReaderView: View {
     @EnvironmentObject var settings: ReaderSettings
     @State private var showTOC = false
     @EnvironmentObject var bookmarkStore: BookmarkStore
+    @EnvironmentObject var vocab: VocabStore
+    @EnvironmentObject var bookCardStore: BookCardStore
+    @State private var showConflict = false
+    @State private var conflictFor: Date?
     @State private var showSearch = false
     @State private var showWrapUp = false
     @State private var showTheme = false
@@ -82,7 +90,9 @@ struct EPUBReaderView: View {
                     translate: { model.perform(.translateParagraph) },
                     highlight: { model.perform(.highlight) },
                     note: { model.perform(.note) },
-                    grammar: { model.perform(.grammar) })
+                    grammar: { model.perform(.grammar) },
+                    card: { model.perform(.card) },
+                    known: settings.learnMode ? { model.perform(.known) } : nil)
                 .padding(.bottom, chrome ? 70 : 28)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -173,6 +183,41 @@ struct EPUBReaderView: View {
         .onChange(of: model.openChat) { _, v in if v { showChat = true; model.openChat = false } }
         .onAppear { model.search.open = { [weak model] hit in showSearch = false; model?.openSearchHit(hit) } }
         .sheet(item: $model.hardWords) { HardWordsView(model: $0).presentationDetents([.large]) }
+        .fullScreenCover(isPresented: $model.rsvpOpen) {
+            RsvpView(loadWords: { await model.rsvpWords() },
+                     nextChapter: { await model.rsvpNextChapter() },
+                     onProgress: { model.rsvpProgress($0) },
+                     onClose: { model.closeRsvp($0) })
+        }
+        .sheet(item: $model.glossTap) { t in
+            GlossTapSheet(tap: t,
+                          know: { model.knowGlossWord(t) },
+                          addToVocab: {
+                              if let d = VocabDraft.make(word: t.word, paragraph: t.paragraph, book: model.book) {
+                                  vocab.add(d, explanation: "**\(t.word)** — \(t.gloss)")
+                                  model.toast = "Kelime defterine eklendi"
+                              }
+                              model.glossTap = nil
+                          })
+                .presentationDetents([.fraction(0.32)])
+        }
+        .sheet(isPresented: $model.cardsOpen, onDismiss: { model.cardsFocus = nil }) {
+            BookCardsView(bookID: model.book.id, chapter: model.chapterIndex,
+                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus)
+                .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showConflict) {
+            if let r = model.remotePos {
+                PositionConflictSheet(local: model.localPos, remote: r, onChoice: { model.resolveConflict($0) })
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .onChange(of: model.remoteOffer) { _, o in
+            if let o, o.updatedAt != conflictFor { conflictFor = o.updatedAt; showConflict = true }
+        }
+        .onAppear {
+            if let o = model.remoteOffer, o.updatedAt != conflictFor { conflictFor = o.updatedAt; showConflict = true }
+        }
         .sheet(item: $model.study) { StudyView(model: $0).presentationDetents([.large]) }
         .sheet(isPresented: $showWrapUp) { BookWrapUpView(book: model.book).presentationDetents([.large]) }
         .overlay(alignment: .bottom) {
@@ -244,6 +289,10 @@ struct EPUBReaderView: View {
                 }
                 Button(role: .destructive) { model.clearTranslations() } label: { Label("Çevirileri sil", systemImage: "trash") }
                 Divider()
+                Button { settings.learnMode.toggle() } label: {
+                    Label(settings.learnMode ? "Dil öğrenme modunu kapat" : "Dil öğrenme modunu aç", systemImage: "graduationcap")
+                }
+                Button { model.openRsvp() } label: { Label("Hız okuma", systemImage: "bolt") }
                 Button { model.glossVisible() } label: { Label("Zor kelimelere ipucu ekle", systemImage: "textformat.abc.dottedunderline") }
                 Button { model.toggleGlosses() } label: {
                     Label(model.glossesHidden ? "İpuçlarını göster" : "İpuçlarını gizle", systemImage: model.glossesHidden ? "eye" : "eye.slash")
@@ -270,6 +319,8 @@ struct EPUBReaderView: View {
                 Button { model.summarizeChapter() } label: { Label("Bölümü özetle", systemImage: "text.alignleft") }
                 Button { model.prepareStudy() } label: { Label("Bölümü pekiştir (özet + quiz)", systemImage: "graduationcap") }
                 Button { model.prepareHardWords() } label: { Label("Zor kelimeler", systemImage: "list.bullet.rectangle") }
+                Divider()
+                Button { model.cardsOpen = true } label: { Label("Kitap kartları", systemImage: "rectangle.stack.person.crop") }
             } label: { Image(systemName: "sparkles") }
         }
         ToolbarItem(placement: .topBarTrailing) {

@@ -265,7 +265,10 @@ class LibraryStore(private val context: Context) {
         val position: Int,
         val scrollFraction: Double,
         val progress: Double,
-        val updatedAt: String
+        val updatedAt: String,
+        /** Diğer cihazın adı ve o konumdaki kısa metin (varsa). */
+        val device: String? = null,
+        val snippet: String? = null
     )
 
     /** Başka cihazda daha yeni bir konum var ve yerelden anlamlı farklı: kullanıcıya sorulur (kitap kimliği büyük harf). */
@@ -334,6 +337,46 @@ class LibraryStore(private val context: Context) {
     fun setTags(id: String, tags: List<String>) {
         val b = book(id) ?: return
         update(b.copy(tags = tags.ifEmpty { null }, tagsUpdatedAt = IsoDate.now()))
+    }
+
+    val allCollections: List<String>
+        get() = _books.value.flatMap { it.collections.orEmpty() }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+
+    val allSeries: List<String>
+        get() = _books.value.mapNotNull { it.series }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+
+    /** Serideki kitaplar sıraya göre (sırası olmayanlar sonda, başlığa göre). */
+    fun booksInSeries(series: String): List<Book> =
+        _books.value.filter { it.series.equals(series, ignoreCase = true) }.sortedWith { a, b ->
+            val ai = a.seriesIndex
+            val bi = b.seriesIndex
+            when {
+                ai != null && bi != null && ai != bi -> ai.compareTo(bi)
+                (ai == null) != (bi == null) -> if (ai == null) 1 else -1
+                else -> a.title.compareTo(b.title, ignoreCase = true)
+            }
+        }
+
+    /** Seride, okumaya devam edilecek ilk bitmemiş kitap (tamamı bittiyse null). */
+    fun nextInSeries(series: String): Book? = booksInSeries(series).firstOrNull { !it.isFinished }
+
+    fun setSeries(id: String, series: String?, index: Double?) {
+        val b = book(id) ?: return
+        val s = series?.trim().orEmpty()
+        update(b.copy(series = s.ifEmpty { null }, seriesIndex = if (s.isEmpty()) null else index, tagsUpdatedAt = IsoDate.now()))
+    }
+
+    fun setCollections(id: String, collections: List<String>) {
+        val b = book(id) ?: return
+        update(b.copy(collections = collections.ifEmpty { null }, tagsUpdatedAt = IsoDate.now()))
+    }
+
+    /** Çakışma ekranı için konumdaki kısa metni kaydeder (ilerleme damgasına dokunmaz). */
+    fun setSnippet(id: String, text: String) {
+        val b = book(id) ?: return
+        val t = text.replace(Regex("\\s+"), " ").trim().take(120)
+        if (t.isEmpty() || t == b.snippet) return
+        update(b.copy(snippet = t))
     }
 
     /** Open Library'den başlık/yazara göre kapak bulur ve kaydeder. */
@@ -431,7 +474,10 @@ class LibraryStore(private val context: Context) {
                         title = e.title.ifEmpty { cur.title },
                         author = e.author,
                         tags = e.tags?.ifEmpty { null },
-                        tagsUpdatedAt = e.updatedAt
+                        tagsUpdatedAt = e.updatedAt,
+                        series = e.series,
+                        seriesIndex = e.seriesIndex,
+                        collections = e.collections?.ifEmpty { null }
                     )
                 }
             } else {
@@ -439,6 +485,7 @@ class LibraryStore(private val context: Context) {
                 val nb = Book(
                     id = e.id.uppercase(), title = e.title, author = e.author, kind = kind, addedAt = e.addedAt,
                     chapterWords = e.chapterWords, pagesTotal = e.pagesTotal, tags = e.tags?.ifEmpty { null },
+                    series = e.series, seriesIndex = e.seriesIndex, collections = e.collections?.ifEmpty { null },
                     tagsUpdatedAt = if (IsoDate.parse(e.updatedAt).isAfter(IsoDate.parse(e.addedAt))) e.updatedAt else null,
                     remoteOnly = true, idChecked = true
                 ).recomputedProgress()
@@ -500,7 +547,8 @@ class LibraryStore(private val context: Context) {
         if (old != null) {
             b = b.copy(
                 addedAt = old.addedAt, tags = old.tags, tagsUpdatedAt = old.tagsUpdatedAt, position = old.position,
-                scrollFraction = old.scrollFraction, progressUpdatedAt = old.progressUpdatedAt, lastOpened = old.lastOpened
+                scrollFraction = old.scrollFraction, progressUpdatedAt = old.progressUpdatedAt, lastOpened = old.lastOpened,
+                series = b.series ?: old.series, seriesIndex = b.seriesIndex ?: old.seriesIndex, collections = old.collections
             ).recomputedProgress()
         }
         deleted = deleted - b.id.uppercase()
@@ -579,7 +627,7 @@ class LibraryStore(private val context: Context) {
                     ZipArchive.extractAll(dest, root)
                     val pkg = EPUBPackage.load(root)
                     if (pkg.title.isNotBlank()) book = book.copy(title = pkg.title)
-                    book = book.copy(author = pkg.author)
+                    book = book.copy(author = pkg.author, series = pkg.series, seriesIndex = pkg.seriesIndex)
                     contentID = BookIdentity.epubID(pkg.opfFile)
                     val counts = pkg.spine.map { item ->
                         HTMLText.extract(item.file).split(Regex("\\s+")).count { it.isNotEmpty() }

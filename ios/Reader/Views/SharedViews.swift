@@ -93,6 +93,9 @@ struct SelectionBar: View {
     var highlight: () -> Void
     var note: () -> Void
     var grammar: () -> Void
+    /// Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda); verilmezse düğme gösterilmez.
+    var card: (() -> Void)? = nil
+    var known: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -131,6 +134,19 @@ struct SelectionBar: View {
             Divider().frame(height: 24)
             Button(action: grammar) {
                 Image(systemName: "text.badge.checkmark").padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            if let card {
+                Divider().frame(height: 24)
+                Button(action: card) {
+                    Image(systemName: "rectangle.stack.person.crop").padding(.horizontal, 16).padding(.vertical, 12)
+                }
+                .accessibilityLabel("Kitap kartı")
+            }
+            if let known {
+                Divider().frame(height: 24)
+                Button(action: known) {
+                    Label("Biliyorum", systemImage: "checkmark.circle").padding(.horizontal, 14).padding(.vertical, 12)
+                }
             }
         }
         .font(.system(size: 16, weight: .medium))
@@ -243,6 +259,8 @@ struct ThemePanel: View {
                     ForEach(HyphenMode.allCases) { Text("Tireleme: \($0.title)").tag($0) }
                 }
                 .pickerStyle(.menu)
+                Divider()
+                LearnSettingsSection()
             }
         }
         .padding(20)

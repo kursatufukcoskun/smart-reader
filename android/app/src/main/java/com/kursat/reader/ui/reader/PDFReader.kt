@@ -409,6 +409,7 @@ class PDFReaderModel(
         _book.value = updated
         library.update(updated)
         tracker.moved(clamped.toDouble() * wordsPerPageAvg)
+        scheduleSnippet()
     }
 
     fun clearSelection() {
@@ -702,6 +703,14 @@ class PDFReaderModel(
                 handleRange()
                 return@launch
             }
+            if (action == SelectionAction.known) {
+                markSelectionKnown()
+                return@launch
+            }
+            if (action == SelectionAction.card) {
+                makeCardFromSelection()
+                return@launch
+            }
             val (text, paragraph) = selectionContext() ?: return@launch
             val fastCfg = settings.current.config(LLMTier.fast)
             val b = _book.value
@@ -760,7 +769,7 @@ class PDFReaderModel(
                         )
                     )
                 }
-                SelectionAction.highlight, SelectionAction.note, SelectionAction.range -> {}
+                SelectionAction.highlight, SelectionAction.note, SelectionAction.range, SelectionAction.known, SelectionAction.card -> {}
             }
         }
     }
@@ -979,6 +988,113 @@ class PDFReaderModel(
     }
 
     fun keepJump() = setReturn(null)
+
+    // MARK: - Yeni özellikler: konum çakışması, hız okuma, kitap kartları, bilinen kelimeler
+
+    private val app: com.kursat.reader.ReaderApplication get() = context.applicationContext as com.kursat.reader.ReaderApplication
+    private var snippetJob: kotlinx.coroutines.Job? = null
+
+    /** Sayfadaki ilk metin parçasını (çakışma ekranı için) birkaç saniyede bir günceller. */
+    private fun scheduleSnippet() {
+        if (snippetJob?.isActive == true) return
+        snippetJob = scope.launch {
+            kotlinx.coroutines.delay(3000)
+            val raw = getPageLayout(_pageIndex.value).rawText
+            if (raw.isNotBlank()) library.setSnippet(_book.value.id, raw)
+        }
+    }
+
+    fun localPos(): PosInfo {
+        val b = _book.value
+        return PosInfo("Sayfa ${b.position + 1}", b.progress, b.progressUpdatedAt, b.snippet, null)
+    }
+
+    fun remotePos(): PosInfo? = _remoteOffer.value?.let { PosInfo("Sayfa ${it.position + 1}", it.progress, it.updatedAt, it.snippet, it.device) }
+
+    fun resolveConflict(choice: ConflictChoice) {
+        when (choice) {
+            ConflictChoice.stay -> keepLocalPosition()
+            ConflictChoice.jump -> acceptRemote()
+            ConflictChoice.jumpAndBookmark -> {
+                val b = _book.value
+                bookmarks.add(Bookmark(bookID = b.id, bookTitle = b.title, snippet = b.snippet.orEmpty(), page = _pageIndex.value, location = "↩ Sayfa ${_pageIndex.value + 1}"))
+                acceptRemote()
+            }
+        }
+    }
+
+    // Hız okuma: geçerli sayfadan başlar, sayfa bitince sonraki sayfaya geçer.
+    private val _rsvpOpen = MutableStateFlow(false)
+    val rsvpOpen: StateFlow<Boolean> = _rsvpOpen.asStateFlow()
+    private var rsvpPage = 0
+
+    fun openRsvp() {
+        speech.stopIfActive()
+        _rsvpOpen.value = true
+    }
+
+    private suspend fun pageWords(p: Int): List<String> =
+        PDFText.paragraphs(getPageLayout(p).rawText).joinToString(" ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+    suspend fun rsvpWords(): Pair<List<String>, Int> {
+        rsvpPage = _pageIndex.value
+        return pageWords(rsvpPage) to 0
+    }
+
+    suspend fun rsvpNextPage(): List<String>? {
+        var p = rsvpPage + 1
+        while (p < pageCount) {
+            val w = pageWords(p)
+            if (w.isNotEmpty()) {
+                rsvpPage = p
+                withContext(Dispatchers.Main) { jumpTo(p) }
+                return w
+            }
+            p++
+        }
+        return null
+    }
+
+    fun closeRsvp() { _rsvpOpen.value = false }
+
+    // Bilinen kelimeler ve kitap kartları
+    val cardsOpen = MutableStateFlow(false)
+    val cardsFocus = MutableStateFlow<String?>(null)
+
+    suspend fun updateBookCards(): String = try {
+        val ctx = buildChatContext(250_000)
+        val (a, u) = com.kursat.reader.ai.BookCardService.updateAll(app.bookCards, settings, _book.value, ctx, page = _pageIndex.value)
+        if (a + u == 0) "Yeni kart çıkmadı." else "$a kart eklendi, $u kart güncellendi."
+    } catch (e: Exception) {
+        e.message ?: "Kartlar güncellenemedi."
+    }
+
+    private suspend fun makeCardFromSelection() {
+        val (text, _) = selectionContext() ?: return
+        val term = text.take(60)
+        _toast.value = "“$term” için kart hazırlanıyor…"
+        try {
+            val ctx = buildChatContext(250_000)
+            val card = com.kursat.reader.ai.BookCardService.forTerm(app.bookCards, settings, _book.value, term, ctx, page = _pageIndex.value)
+            cardsFocus.value = card.id
+            cardsOpen.value = true
+            _toast.value = "Kart kaydedildi: ${card.name}"
+        } catch (e: Exception) {
+            _toast.value = e.message ?: "Kart oluşturulamadı"
+        }
+    }
+
+    private suspend fun markSelectionKnown() {
+        val (text, paragraph) = selectionContext() ?: return
+        val words = Regex("[\\p{L}'’-]+").findAll(text).map { it.value }.toList()
+        if (words.isEmpty() || words.size > 6) {
+            _toast.value = "Bir kelime ya da kısa bir ifade seç"
+            return
+        }
+        val lang = (com.kursat.reader.model.LanguageDetect.detect(paragraph.take(3000)) ?: com.kursat.reader.model.TargetLanguage.en).code
+        val n = app.knownWords.mark(lang, words)
+        _toast.value = if (n > 0) "$n kelime bilinenlere eklendi" else "Zaten biliniyor"
+    }
 
     // MARK: - Başka cihazdaki konum
 
@@ -1464,6 +1580,21 @@ fun PDFReaderView(
     val rangeAnchor by model.rangeAnchor.collectAsState()
     val openChat by model.openChat.collectAsState()
     val settingsStateForPen by settings.state.collectAsState()
+    val rsvpOpen by model.rsvpOpen.collectAsState()
+    val cardsOpenFlag by model.cardsOpen.collectAsState()
+    val cardsFocus by model.cardsFocus.collectAsState()
+    val pdfApp = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
+    var showCards by remember { mutableStateOf(false) }
+    var conflictFor by remember { mutableStateOf<String?>(null) }
+    var showConflict by remember { mutableStateOf(false) }
+    LaunchedEffect(remoteOffer) {
+        val o = remoteOffer
+        if (o != null && o.updatedAt != conflictFor) {
+            conflictFor = o.updatedAt
+            showConflict = true
+        }
+    }
+    LaunchedEffect(cardsOpenFlag) { if (cardsOpenFlag) showCards = true }
 
     var chrome by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
@@ -1759,6 +1890,10 @@ fun PDFReaderView(
                                     onClick = { showAiMenu = false; model.askBook(com.kursat.reader.ai.Prompts.cast) }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Kitap kartları") },
+                                    onClick = { showAiMenu = false; showCards = true }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Karakter ve ilişki haritası") },
                                     onClick = { showAiMenu = false; model.showRelationMap() }
                                 )
@@ -1814,6 +1949,7 @@ fun PDFReaderView(
                             }
                             DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
                                 DropdownMenuItem(text = { Text("Kitapta ara") }, onClick = { showOverflow = false; showSearch = true })
+                                DropdownMenuItem(text = { Text("Hız okuma") }, onClick = { showOverflow = false; model.openRsvp() })
                                 DropdownMenuItem(
                                     text = { Text("Kalem modu" + if (penMode) "  ✓" else "") },
                                     onClick = { showOverflow = false; model.togglePenMode() }
@@ -1864,7 +2000,9 @@ fun PDFReaderView(
                     onTranslate = { model.perform(SelectionAction.translateParagraph) },
                     onHighlight = { model.perform(SelectionAction.highlight) },
                     onNote = { model.perform(SelectionAction.note) },
-                    onGrammar = { model.perform(SelectionAction.grammar) }
+                    onGrammar = { model.perform(SelectionAction.grammar) },
+                    onCard = { model.perform(SelectionAction.card) },
+                    onKnown = if (settingsStateForPen.learnMode) { { model.perform(SelectionAction.known) } } else null
                 )
             }
 
@@ -2064,6 +2202,42 @@ fun PDFReaderView(
 
     // AI Panel
     AIPanelSheet(ai = model.ai, vocab = vocab)
+
+    if (rsvpOpen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { model.closeRsvp() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)
+        ) {
+            RsvpOverlay(
+                settings = settings,
+                loadWords = { model.rsvpWords() },
+                nextChapter = { model.rsvpNextPage() },
+                onProgress = { },
+                onClose = { model.closeRsvp() }
+            )
+        }
+    }
+    if (showCards) {
+        BookCardsSheet(
+            bookID = book.id,
+            store = pdfApp.bookCards,
+            page = pageIndex,
+            onUpdate = { model.updateBookCards() },
+            focusId = cardsFocus,
+            onDismiss = { showCards = false; model.cardsOpen.value = false; model.cardsFocus.value = null }
+        )
+    }
+    if (showConflict) {
+        val rp = model.remotePos()
+        if (rp != null) {
+            PositionConflictDialog(
+                local = model.localPos(),
+                remote = rp,
+                onChoice = { c -> showConflict = false; model.resolveConflict(c) },
+                onDismiss = { showConflict = false }
+            )
+        } else showConflict = false
+    }
 
     // Görünüm (Tema) Paneli (PDF'te yazı tipi kontrolleri gizlenir: showsTextControls = false)
     if (showTheme) {

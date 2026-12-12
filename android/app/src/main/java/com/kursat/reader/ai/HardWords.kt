@@ -21,7 +21,11 @@ class HardWordsModel(
     text: String,
     book: Book,
     private val config: LLMConfig,
-    scopeKey: String
+    scopeKey: String,
+    /** Dil öğrenme modunda CEFR seviyesi; bilinen kelimeleri eleme ve işaretleme bağlantıları. */
+    private val level: String? = null,
+    private val isKnown: ((String) -> Boolean)? = null,
+    val markKnown: ((String) -> Unit)? = null
 ) {
     private val clippedText = text.take(60_000)
     val bookID = book.id
@@ -46,13 +50,13 @@ class HardWordsModel(
                 val res = LLMClient.complete(
                     config,
                     system = Prompts.assistantSystem,
-                    user = Prompts.hardWords(clippedText, bookTitle),
+                    user = Prompts.hardWords(clippedText, bookTitle, level),
                     maxTokens = 3000
                 )
                 ResponseCache.set(cacheKey, res)
                 res
             }
-            val parsed = parse(raw)
+            val parsed = parse(raw).filter { isKnown?.invoke(it.word) != true }
             _items.value = parsed
             if (parsed.isEmpty()) {
                 _error.value = "Kelime listesi çıkarılamadı, tekrar deneyin."
@@ -62,6 +66,12 @@ class HardWordsModel(
         } finally {
             _isLoading.value = false
         }
+    }
+
+    /** "Biliyorum": kelimeyi bilinenlere ekler ve listeden kaldırır. */
+    fun know(w: HardWord) {
+        markKnown?.invoke(w.word)
+        _items.value = _items.value.filter { it.id != w.id }
     }
 
     fun draft(w: HardWord): VocabDraft =

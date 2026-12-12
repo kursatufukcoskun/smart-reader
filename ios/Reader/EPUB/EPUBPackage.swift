@@ -25,6 +25,9 @@ struct EPUBPackage: Sendable {
     let spine: [SpineItem]
     let toc: [TOCEntry]
     let coverURL: URL?
+    /// Seri bilgisi (Calibre `calibre:series` ya da EPUB 3 `belongs-to-collection`).
+    var series: String? = nil
+    var seriesIndex: Double? = nil
 
     enum EPUBError: LocalizedError {
         case missingContainer, missingOPF, emptySpine
@@ -100,7 +103,12 @@ struct EPUBPackage: Sendable {
             cover = resolve(item.href, base: opfURL).url
         }
 
-        return EPUBPackage(rootDir: rootDir, opfURL: opfURL, title: op.title, author: op.author, spine: spine, toc: toc, coverURL: cover)
+        var pkg = EPUBPackage(rootDir: rootDir, opfURL: opfURL, title: op.title, author: op.author, spine: spine, toc: toc, coverURL: cover)
+        let ser = op.series?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pkg.series = (ser?.isEmpty ?? true) ? nil : ser
+        let rawIndex = op.seriesIndexRaw ?? op.collectionID.flatMap { op.groupPositions[$0] }
+        pkg.seriesIndex = rawIndex.flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return pkg
     }
 }
 
@@ -126,6 +134,13 @@ private final class OPFParser: NSObject, XMLParserDelegate {
     var spineIDs: [String] = []
     var spineTOCID: String?
     var coverMetaID: String?
+    var series: String?
+    var seriesIndexRaw: String?
+    var collectionID: String?
+    var groupPositions: [String: String] = [:]
+    private var metaProp: String?
+    private var metaID: String?
+    private var metaRefines: String?
     private var buffer = ""
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -141,6 +156,11 @@ private final class OPFParser: NSObject, XMLParserDelegate {
             spineTOCID = attributeDict["toc"]
         case "meta":
             if attributeDict["name"] == "cover", let c = attributeDict["content"] { coverMetaID = c }
+            if attributeDict["name"] == "calibre:series" { series = attributeDict["content"] }
+            if attributeDict["name"] == "calibre:series_index" { seriesIndexRaw = attributeDict["content"] }
+            metaProp = attributeDict["property"]
+            metaID = attributeDict["id"]
+            metaRefines = attributeDict["refines"]
         default: break
         }
     }
@@ -152,6 +172,15 @@ private final class OPFParser: NSObject, XMLParserDelegate {
         switch localName(elementName) {
         case "title": if title.isEmpty { title = text }
         case "creator": if author.isEmpty { author = text }
+        case "meta":
+            if metaProp == "belongs-to-collection", series == nil, !text.isEmpty {
+                series = text
+                collectionID = metaID
+            }
+            if metaProp == "group-position", let r = metaRefines {
+                groupPositions[r.hasPrefix("#") ? String(r.dropFirst()) : r] = text
+            }
+            metaProp = nil; metaID = nil; metaRefines = nil
         default: break
         }
         buffer = ""

@@ -65,7 +65,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-enum class SelectionAction { explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range }
+enum class SelectionAction { explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range, known, card }
 
 fun jsString(s: String): String = JSONObject.quote(s)
 
@@ -294,6 +294,8 @@ class EPUBReaderModel(
     val editing: StateFlow<EditingHighlight?> = _editing.asStateFlow()
 
     val ai = AIAssistant()
+    /** Hız okuma, dil öğrenme, kitap kartları ve konum çakışması yardımcıları. */
+    val extras: ReaderExtras by lazy { ReaderExtras(this, context.applicationContext as com.kursat.reader.ReaderApplication) }
     val chat = ChatModel(settings = settings, bookTitle = initialBook.title)
     val speech = com.kursat.reader.speech.SpeechController(context, settings)
     private var loadWaiter: kotlinx.coroutines.CompletableDeferred<Unit>? = null
@@ -398,7 +400,7 @@ class EPUBReaderModel(
                 val mjs = modeJS
                 lastAppliedCss = css
                 lastAppliedModeJS = mjs
-                val source = "$BASE_SCRIPT\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
+                val source = "$BASE_SCRIPT\n${ReaderExtras.EXTRA_JS}\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
                 webView.evaluateJavascript(source) {
                     applyHighlightsToPage()
                     val frag = pendingFragment
@@ -506,7 +508,7 @@ class EPUBReaderModel(
     }
 
     /** Sonraki bölümü yükler ve yüklenmesini bekler. */
-    private suspend fun speechAdvance(): Boolean {
+    suspend fun speechAdvance(): Boolean {
         if (_chapterIndex.value >= pkg.spine.size - 1) return false
         speechLoading = true
         val waiter = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -603,7 +605,14 @@ class EPUBReaderModel(
         }
     }
 
+    /** Hız okuma gibi dış bileşenlerin konumu bildirmesi için. */
+    fun reportScrollFraction(f: Double) {
+        scrollFraction = f.coerceIn(0.0, 1.0)
+        saveProgress()
+    }
+
     private fun saveProgress() {
+        extras.scheduleSnippet()
         val b = _book.value.copy(
             position = _chapterIndex.value,
             scrollFraction = scrollFraction
@@ -656,7 +665,9 @@ class EPUBReaderModel(
                     if (!restored || !body.has("f")) return
                     scrollFraction = body.optDouble("f", 0.0)
                     saveProgress()
+                    extras.maybeAutoGloss()
                 }
+                "glossTap" -> extras.onGlossTap(body.optString("word"), body.optString("gloss"), body.optString("paragraph"))
                 "selection" -> {
                     _hasSelection.value = body.optBoolean("has", false)
                     tracker.touch()
@@ -741,6 +752,14 @@ class EPUBReaderModel(
                 handleRange()
                 return@launch
             }
+            if (action == SelectionAction.known) {
+                extras.markSelectionKnown()
+                return@launch
+            }
+            if (action == SelectionAction.card) {
+                extras.makeCardFromSelection()
+                return@launch
+            }
             val sel = currentSelection() ?: return@launch
             val fastCfg = settings.current.config(LLMTier.fast)
             val b = _book.value
@@ -799,7 +818,7 @@ class EPUBReaderModel(
                         )
                     )
                 }
-                SelectionAction.highlight, SelectionAction.note, SelectionAction.range -> {}
+                SelectionAction.highlight, SelectionAction.note, SelectionAction.range, SelectionAction.known, SelectionAction.card -> {}
             }
         }
     }
@@ -829,11 +848,13 @@ class EPUBReaderModel(
         }
     }
 
-    fun glossVisible() {
+    fun glossVisible(silent: Boolean = false) {
         if (_isGlossing.value) return
         _isGlossing.value = true
         val config = settings.current.config(LLMTier.fast)
         val level = settings.current.glossLevel
+        val learn = settings.current.learnMode
+        val cefr: String? = if (learn) settings.current.learnLevel else null
         scope.launch {
             try {
                 val jsonStr = evaluateJsString("window.__llmVisibleParagraphs(true)")
@@ -848,13 +869,17 @@ class EPUBReaderModel(
                     } catch (_: Exception) {}
                 }
                 if (paras.isEmpty()) {
-                    _alertMessage.value = "Ekranda ipucu eklenecek yeni paragraf yok."
+                    if (!silent) _alertMessage.value = "Ekranda ipucu eklenecek yeni paragraf yok."
                     return@launch
                 }
+                val lang = extras.bookLang(paras.first().text)
+                val knownList = if (learn) extras.knownWords.items.value.filter { it.lang == lang }.map { it.word }.takeLast(150) else emptyList()
+                fun gkey(text: String) = if (cefr == null) ResponseCache.key("gloss", config.cacheID, level.name, text)
+                else ResponseCache.key("gloss", config.cacheID, level.name, cefr, text)
                 val found = mutableListOf<Pair<Int, List<List<String>>>>()
                 val todo = mutableListOf<VisiblePara>()
                 for (p in paras) {
-                    val cached = ResponseCache.get(ResponseCache.key("gloss", config.cacheID, level.name, p.text))
+                    val cached = ResponseCache.get(gkey(p.text))
                     val pairs = cached?.let { c ->
                         try {
                             val a = JSONArray(c)
@@ -880,7 +905,7 @@ class EPUBReaderModel(
                                 val out = LLMClient.complete(
                                     config,
                                     system = Prompts.assistantSystem,
-                                    user = Prompts.glossBatch(batch.map { it.id to it.text }, level.perParagraph),
+                                    user = Prompts.glossBatch(batch.map { it.id to it.text }, level.perParagraph, cefr, knownList),
                                     maxTokens = 2048
                                 )
                                 Prompts.parseGloss(out) to null
@@ -897,13 +922,14 @@ class EPUBReaderModel(
                         textByID[id]?.let { src ->
                             val arr = JSONArray()
                             pairs.forEach { arr.put(JSONArray().put(it[0]).put(it[1])) }
-                            ResponseCache.set(ResponseCache.key("gloss", config.cacheID, level.name, src), arr.toString())
+                            ResponseCache.set(gkey(src), arr.toString())
                         }
                     }
                 }
                 if (found.isNotEmpty()) {
                     val payload = JSONArray()
-                    found.forEach { (id, pairs) ->
+                    found.forEach { (id, pairs0) ->
+                        val pairs = if (learn) pairs0.filter { !extras.knownWords.isKnown(lang, it[0]) } else pairs0
                         val ps = JSONArray()
                         pairs.forEach { ps.put(JSONArray().put(it[0]).put(it[1])) }
                         payload.put(JSONArray().put(id).put(ps))
@@ -911,7 +937,7 @@ class EPUBReaderModel(
                     _glossesHidden.value = false
                     webView.evaluateJavascript("window.__llmSetGlossHidden(false); window.__llmApplyGlossBatch($payload)", null)
                 }
-                if (firstError != null) _alertMessage.value = firstError
+                if (firstError != null && !silent) _alertMessage.value = firstError
             } finally {
                 _isGlossing.value = false
             }
@@ -1252,12 +1278,17 @@ class EPUBReaderModel(
             }
             val idx = _chapterIndex.value
             val name = chapterTitle(idx)
+            val learn = settings.current.learnMode
+            val lang = extras.bookLang(text)
             _hardWords.value = HardWordsModel(
                 title = "Zor kelimeler: $name",
                 text = text,
                 book = _book.value,
                 config = settings.current.config(LLMTier.smart),
-                scopeKey = "ch$idx"
+                scopeKey = "ch$idx" + if (learn) ":${settings.current.learnLevel}" else "",
+                level = if (learn) settings.current.learnLevel else null,
+                isKnown = { w -> extras.knownWords.isKnown(lang, w) },
+                markKnown = { w -> extras.knownWords.mark(lang, listOf(w)) }
             )
         }
     }

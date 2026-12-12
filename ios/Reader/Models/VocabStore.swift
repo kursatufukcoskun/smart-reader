@@ -36,6 +36,10 @@ struct VocabEntry: Identifiable, Codable, Hashable {
     var updatedAt: Date?
     /// nil = kelime kartı; "card" = vurgudan üretilen soru/cevap kartı (word = soru, explanation = cevap).
     var kind: String?
+    /// FSRS durumu (isteğe bağlı; eski istemciler yok sayar, `box`/`dueAt` onlar için güncel tutulur).
+    var stability: Double?
+    var difficulty: Double?
+    var lastReview: Date?
     var isCard: Bool { kind == "card" }
     var stamp: Date { updatedAt ?? addedAt }
 
@@ -66,8 +70,8 @@ final class VocabStore: ObservableObject {
     private var url: URL { Paths.base.appendingPathComponent("vocab.json") }
     private var deletedURL: URL { Paths.base.appendingPathComponent("vocab-deleted.json") }
 
-    /// Kutuya göre bir sonraki tekrar aralığı (gün). 0 = 10 dakika.
-    private static let intervals: [Double] = [0, 1, 3, 7, 16, 35]
+    /// Kelime kartı yeterince pekişince (aralık ≥ 16 gün) çağrılır: dil öğrenme modunda "bilinen" sayılır.
+    var onMastered: (@MainActor (VocabEntry) -> Void)?
 
     init() { load() }
 
@@ -133,22 +137,49 @@ final class VocabStore: ObservableObject {
         save()
     }
 
+    private static func gradeNumber(_ g: ReviewGrade) -> Int {
+        switch g {
+        case .again: return 1
+        case .hard: return 2
+        case .good: return 3
+        case .easy: return 4
+        }
+    }
+
+    private func compute(_ e: VocabEntry, grade: ReviewGrade, now: Date) -> Fsrs.Result {
+        // Eski kayıtlar (FSRS durumu yok): kutudan başlangıç kararlılığı türet.
+        var s = e.stability
+        var d = e.difficulty
+        if s == nil && e.reviews > 0 {
+            s = Fsrs.stability(fromBox: e.box)
+            d = Fsrs.initialDifficulty(3)
+        }
+        let last = e.lastReview ?? e.dueAt.addingTimeInterval(-Fsrs.stability(fromBox: e.box) * 86_400)
+        let elapsed = now.timeIntervalSince(last) / 86_400
+        return Fsrs.review(grade: Self.gradeNumber(grade), stability: s, difficulty: d, elapsedDays: elapsed)
+    }
+
+    /// Düğmelerin altındaki bir sonraki aralık tahmini.
+    func previewInterval(_ e: VocabEntry, grade: ReviewGrade) -> String {
+        Fsrs.intervalText(compute(e, grade: grade, now: Date()).intervalDays)
+    }
+
+    /// FSRS ile bir sonraki tekrarı hesaplar. `box` ve `dueAt` eski (Leitner) istemciler için de güncel tutulur.
     func review(_ id: UUID, grade: ReviewGrade) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         var e = entries[i]
-        switch grade {
-        case .again: e.box = 0
-        case .hard: break
-        case .good: e.box = min(e.box + 1, Self.intervals.count - 1)
-        case .easy: e.box = min(e.box + 2, Self.intervals.count - 1)
-        }
-        var days = Self.intervals[e.box]
-        if grade == .hard { days = max(days * 0.5, 0) }
-        e.dueAt = days == 0 ? Date().addingTimeInterval(10 * 60) : Date().addingTimeInterval(days * 86_400)
+        let now = Date()
+        let r = compute(e, grade: grade, now: now)
+        e.box = Fsrs.box(fromInterval: r.intervalDays)
+        e.dueAt = r.intervalDays <= 0 ? now.addingTimeInterval(10 * 60) : now.addingTimeInterval(r.intervalDays * 86_400)
         e.reviews += 1
-        e.updatedAt = Date()
+        e.stability = r.stability
+        e.difficulty = r.difficulty
+        e.lastReview = now
+        e.updatedAt = now
         entries[i] = e
         scheduleSave()
+        if !e.isCard && r.intervalDays >= 16 { onMastered?(e) }
     }
 
     /// Anki'ye "Notları İçe Aktar" ile alınabilen, sekmeyle ayrılmış metin (HTML açık).

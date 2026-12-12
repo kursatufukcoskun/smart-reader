@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,7 +92,10 @@ fun SelectionBar(
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onGrammar: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda); verilmezse düğme gösterilmez. */
+    onCard: (() -> Unit)? = null,
+    onKnown: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier,
@@ -101,7 +105,9 @@ fun SelectionBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier
+                .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             TextButton(onClick = onDictionary) {
                 Text("Sözlük", fontWeight = FontWeight.Medium)
@@ -138,6 +144,43 @@ fun SelectionBar(
             IconButton(onClick = onGrammar) {
                 Icon(Icons.Default.Spellcheck, contentDescription = "Cümleyi çöz")
             }
+            if (onCard != null) {
+                Text("·", color = MaterialTheme.colorScheme.outline)
+                TextButton(onClick = onCard) { Text("Kart", fontWeight = FontWeight.Medium) }
+            }
+            if (onKnown != null) {
+                Text("·", color = MaterialTheme.colorScheme.outline)
+                TextButton(onClick = onKnown) { Text("Biliyorum", fontWeight = FontWeight.Medium) }
+            }
+        }
+    }
+}
+
+/** Dil öğrenme modu ayarları (CEFR seviyesi, otomatik ipucu) ve hız okuma hızı. */
+@Composable
+fun LearnSettingsCard(settings: ReaderSettings, knownCount: Int) {
+    val state by settings.state.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Dil öğrenme modu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Dil öğrenme modu", style = MaterialTheme.typography.bodyMedium)
+                Text("İpuçları ve zor kelimeler seviyene göre seçilir; bildiklerin tekrar gösterilmez.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = state.learnMode, onCheckedChange = { v -> settings.update { it.copy(learnMode = v) } })
+        }
+        if (state.learnMode) {
+            Text("Okuduğun dildeki seviyen (CEFR)", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("A2", "B1", "B2", "C1", "C2").forEach { l ->
+                    FilterChip(selected = state.learnLevel == l, onClick = { settings.update { it.copy(learnLevel = l) } }, label = { Text(l) })
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Kaydırınca otomatik ipucu ekle", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = state.learnAuto, onCheckedChange = { v -> settings.update { it.copy(learnAuto = v) } })
+            }
+            Text("Bilinen kelime sayın: $knownCount", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -478,6 +521,12 @@ fun ThemePanel(
                     valueRange = 2f..22f
                 )
             }
+        }
+        if (showsTextControls) {
+            val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
+            val known by appCtx.knownWords.items.collectAsState()
+            HorizontalDivider()
+            LearnSettingsCard(settings, known.size)
         }
     }
 }

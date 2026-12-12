@@ -29,6 +29,13 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -111,6 +118,7 @@ sealed class LibraryFilter {
     data object Unread : LibraryFilter()
     data object Finished : LibraryFilter()
     data class Tag(val tag: String) : LibraryFilter()
+    data class Collection(val name: String) : LibraryFilter()
 
     val title: String
         get() = when (this) {
@@ -119,6 +127,7 @@ sealed class LibraryFilter {
             Unread -> "Okunmadı"
             Finished -> "Bitti"
             is Tag -> tag
+            is Collection -> name
         }
 
     fun matches(b: Book): Boolean = when (this) {
@@ -127,6 +136,7 @@ sealed class LibraryFilter {
         Unread -> b.isUnread
         Finished -> b.isFinished
         is Tag -> b.tags?.contains(tag) == true
+        is Collection -> b.collections?.contains(name) == true
     }
 }
 
@@ -159,6 +169,9 @@ fun LibraryView(
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var bookToDelete by remember { mutableStateOf<Book?>(null) }
     var tagBook by remember { mutableStateOf<Book?>(null) }
+    var seriesBook by remember { mutableStateOf<Book?>(null) }
+    var cardsBook by remember { mutableStateOf<Book?>(null) }
+    var bySeries by remember { mutableStateOf(false) }
     var editBook by remember { mutableStateOf<Book?>(null) }
     var wrapBook by remember { mutableStateOf<Book?>(null) }
     var previewBook by remember { mutableStateOf<Book?>(null) }
@@ -166,6 +179,7 @@ fun LibraryView(
     var articleUrl by remember { mutableStateOf("") }
     var addMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
     val sort by library.sort.collectAsState()
     var findingCoverId by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -198,6 +212,7 @@ fun LibraryView(
 
     val sortedBooks = remember(books, sort) { library.sortedBooks }
     val allTags = remember(books) { library.allTags }
+    val allCollections = remember(books) { library.allCollections }
 
     val visibleBooks = remember(sortedBooks, filter, search) {
         sortedBooks.filter { b ->
@@ -205,6 +220,7 @@ fun LibraryView(
                 search.isBlank() ||
                     b.title.contains(search, ignoreCase = true) ||
                     b.author.contains(search, ignoreCase = true) ||
+                    (b.series ?: "").contains(search, ignoreCase = true) ||
                     (b.tags ?: emptyList()).any { it.contains(search, ignoreCase = true) }
                 )
         }
@@ -231,30 +247,11 @@ fun LibraryView(
                             SyncState.SignedOut -> Icon(Icons.Default.CloudOff, contentDescription = "Senkron kapalı")
                         }
                     }
-                    IconButton(onClick = { onOpenRoute("stats") }) {
-                        Icon(Icons.Default.BarChart, contentDescription = "İstatistikler")
-                    }
                     IconButton(onClick = { onOpenRoute("highlights") }) {
                         Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Vurgular ve notlar")
                     }
                     IconButton(onClick = { onOpenRoute("vocab") }) {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Kelime defteri")
-                    }
-                    Box {
-                        IconButton(onClick = { sortMenu = true }) {
-                            Icon(Icons.Default.SwapVert, contentDescription = "Sırala")
-                        }
-                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                            com.kursat.reader.model.LibraryStore.Sort.entries.forEach { s ->
-                                DropdownMenuItem(
-                                    text = { Text(s.title + if (s == sort) "  ✓" else "") },
-                                    onClick = { library.setSort(s); sortMenu = false }
-                                )
-                            }
-                        }
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Ayarlar")
                     }
                     Box {
                         IconButton(onClick = { addMenu = true }) {
@@ -278,6 +275,36 @@ fun LibraryView(
                                     articleUrl = com.kursat.reader.model.ArticleImporter.firstUrl(clip).orEmpty()
                                     showArticleDialog = true
                                 }
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { moreMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Diğer")
+                        }
+                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("İstatistikler") },
+                                leadingIcon = { Icon(Icons.Default.BarChart, null) },
+                                onClick = { moreMenu = false; onOpenRoute("stats") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (bySeries) "Raf görünümü" else "Serilere göre grupla") },
+                                leadingIcon = { Icon(if (bySeries) Icons.Default.GridView else Icons.Default.AutoStories, null) },
+                                onClick = { moreMenu = false; bySeries = !bySeries }
+                            )
+                            HorizontalDivider()
+                            com.kursat.reader.model.LibraryStore.Sort.entries.forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text("Sırala: " + s.title + if (s == sort) "  ✓" else "") },
+                                    onClick = { library.setSort(s); moreMenu = false }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Ayarlar") },
+                                leadingIcon = { Icon(Icons.Default.Settings, null) },
+                                onClick = { moreMenu = false; showSettings = true }
                             )
                         }
                     }
@@ -335,7 +362,7 @@ fun LibraryView(
                                 LibraryFilter.Reading,
                                 LibraryFilter.Unread,
                                 LibraryFilter.Finished
-                            ) + allTags.map { LibraryFilter.Tag(it) }
+                            ) + allTags.map { LibraryFilter.Tag(it) } + allCollections.map { LibraryFilter.Collection(it) }
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(chips) { f ->
@@ -345,6 +372,8 @@ fun LibraryView(
                                         label = { Text(f.title) },
                                         leadingIcon = if (f is LibraryFilter.Tag) {
                                             { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else if (f is LibraryFilter.Collection) {
+                                            { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                         } else null
                                     )
                                 }
@@ -352,6 +381,48 @@ fun LibraryView(
                         }
                     }
 
+                    if (bySeries) {
+                        val names = visibleBooks.mapNotNull { it.series }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+                        val loose = visibleBooks.filter { it.series == null }
+                        names.forEach { n ->
+                            val all = library.booksInSeries(n)
+                            val inView = all.filter { b -> visibleBooks.any { it.id == b.id } }
+                            val done = all.count { it.isFinished }
+                            val next = library.nextInSeries(n)
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "series-$n") {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(n, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text("$done / ${all.size} bitti", style = MaterialTheme.typography.bodySmall)
+                                    if (next != null && done > 0) {
+                                        TextButton(onClick = { onOpenBook(next.id) }) { Text("Sıradaki: ${next.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    }
+                                }
+                            }
+                            items(inView, key = { "s-${it.id}" }) { book ->
+                                SeriesBookCard(book, findingCoverId == book.id, onOpenBook, { tagBook = it }, { editBook = it }, { wrapBook = it }, { previewBook = it }, { seriesBook = it }, { cardsBook = it },
+                                    { b ->
+                                        scope.launch {
+                                            findingCoverId = b.id
+                                            try { library.fetchCover(b.id) } catch (e: Exception) { infoMessage = e.message ?: "Kapak bulunamadı." } finally { findingCoverId = null }
+                                        }
+                                    }, { bookToDelete = it })
+                            }
+                        }
+                        if (loose.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "series-none") {
+                                Text("Serisiz kitaplar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            }
+                            items(loose, key = { "l-${it.id}" }) { book ->
+                                SeriesBookCard(book, findingCoverId == book.id, onOpenBook, { tagBook = it }, { editBook = it }, { wrapBook = it }, { previewBook = it }, { seriesBook = it }, { cardsBook = it },
+                                    { b ->
+                                        scope.launch {
+                                            findingCoverId = b.id
+                                            try { library.fetchCover(b.id) } catch (e: Exception) { infoMessage = e.message ?: "Kapak bulunamadı." } finally { findingCoverId = null }
+                                        }
+                                    }, { bookToDelete = it })
+                            }
+                        }
+                    } else
                     items(visibleBooks, key = { it.id }) { book ->
                         BookCardItem(
                             book = book,
@@ -361,6 +432,8 @@ fun LibraryView(
                             onEditInfo = { editBook = book },
                             onWrapUp = { wrapBook = book },
                             onPreview = { previewBook = book },
+                            onSeries = { seriesBook = book },
+                            onCards = { cardsBook = book },
                             onFetchCover = {
                                 scope.launch {
                                     findingCoverId = book.id
@@ -469,6 +542,7 @@ fun LibraryView(
                             highlights.deleteBook(b.id)
                             vocab.deleteBook(b.id)
                             bookmarks.deleteBook(b.id)
+                            (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
                             library.delete(b)
                             val f = filter
                             if (f is LibraryFilter.Tag && !library.allTags.contains(f.tag)) {
@@ -486,6 +560,8 @@ fun LibraryView(
                                 highlights.deleteBook(b.id)
                                 vocab.deleteBook(b.id)
                                 bookmarks.deleteBook(b.id)
+                                (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
+                            (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
                                 library.deleteEverywhere(b)
                                 sync.syncSoon()
                                 val f = filter
@@ -505,6 +581,15 @@ fun LibraryView(
             dismissButton = {
                 TextButton(onClick = { bookToDelete = null }) { Text("Vazgeç") }
             }
+        )
+    }
+
+    seriesBook?.let { b -> SeriesSheet(bookID = b.id, library = library, onDismiss = { seriesBook = null }) }
+    cardsBook?.let { b ->
+        com.kursat.reader.ui.reader.BookCardsSheet(
+            bookID = b.id,
+            store = (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards,
+            onDismiss = { cardsBook = null }
         )
     }
 
@@ -794,7 +879,9 @@ fun BookCardItem(
     onWrapUp: () -> Unit,
     onPreview: () -> Unit,
     onFetchCover: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onSeries: () -> Unit = {},
+    onCards: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -934,6 +1021,14 @@ fun BookCardItem(
                 )
             }
             DropdownMenuItem(
+                text = { Text("Kitap kartları") },
+                leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onCards()
+                }
+            )
+            DropdownMenuItem(
                 text = { Text("Kitap karnesi") },
                 leadingIcon = { Icon(Icons.Default.BarChart, contentDescription = null) },
                 onClick = {
@@ -955,6 +1050,14 @@ fun BookCardItem(
                 onClick = {
                     menuExpanded = false
                     onEditTags()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Seri ve koleksiyonlar") },
+                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onSeries()
                 }
             )
             DropdownMenuItem(
@@ -1060,3 +1163,88 @@ fun TagEditorSheet(
     }
 }
 
+
+
+/** Seri görünümünde kart: serideki sırasını gösteren rozetle. */
+@Composable
+private fun SeriesBookCard(
+    book: Book,
+    loading: Boolean,
+    onOpen: (String) -> Unit,
+    onTags: (Book) -> Unit,
+    onInfo: (Book) -> Unit,
+    onWrap: (Book) -> Unit,
+    onPreview: (Book) -> Unit,
+    onSeries: (Book) -> Unit,
+    onCards: (Book) -> Unit,
+    onCover: (Book) -> Unit,
+    onDelete: (Book) -> Unit
+) {
+    Box {
+        BookCardItem(
+            book = book, isLoadingCover = loading, onClick = { onOpen(book.id) },
+            onEditTags = { onTags(book) }, onEditInfo = { onInfo(book) }, onWrapUp = { onWrap(book) }, onPreview = { onPreview(book) },
+            onFetchCover = { onCover(book) }, onDelete = { onDelete(book) }, onSeries = { onSeries(book) }, onCards = { onCards(book) }
+        )
+        book.seriesIndex?.let { i ->
+            Surface(color = Color.Black.copy(alpha = 0.65f), shape = androidx.compose.foundation.shape.CircleShape, modifier = Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                Text(if (i == i.toInt().toDouble()) "${i.toInt()}" else "$i", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+    }
+}
+
+/** Seri adı + sırası ve koleksiyonlar (elle düzenlenen raflar). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SeriesSheet(bookID: String, library: LibraryStore, onDismiss: () -> Unit) {
+    val books by library.books.collectAsState()
+    val book = books.firstOrNull { it.id.equals(bookID, ignoreCase = true) } ?: return
+    var series by remember(bookID) { mutableStateOf(book.series.orEmpty()) }
+    var index by remember(bookID) {
+        mutableStateOf(book.seriesIndex?.let { if (it == it.toInt().toDouble()) "${it.toInt()}" else "$it" }.orEmpty())
+    }
+    var collections by remember(bookID) { mutableStateOf(book.collections.orEmpty()) }
+    var newCollection by remember { mutableStateOf("") }
+    val known = remember(books) { library.allSeries }
+    val others = remember(books, collections) { library.allCollections.filter { it !in collections } }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(20.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Seri ve koleksiyonlar", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = {
+                    library.setSeries(bookID, series, index.trim().replace(',', '.').toDoubleOrNull())
+                    library.setCollections(bookID, collections)
+                    onDismiss()
+                }) { Text("Kaydet") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = series, onValueChange = { series = it }, label = { Text("Seri adı (ör. Dune)") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = index, onValueChange = { index = it }, label = { Text("Sırası") }, singleLine = true, modifier = Modifier.width(90.dp))
+            }
+            if (known.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(known.filter { it != series }) { k -> FilterChip(selected = false, onClick = { series = k }, label = { Text(k) }) }
+                }
+            }
+            Text("Koleksiyonlar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = newCollection, onValueChange = { newCollection = it }, placeholder = { Text("Yeni koleksiyon (ör. Yaz tatili)") }, singleLine = true, modifier = Modifier.weight(1f))
+                Button(enabled = newCollection.trim().isNotEmpty(), onClick = {
+                    val t = newCollection.trim()
+                    if (collections.none { it.equals(t, ignoreCase = true) }) collections = collections + t
+                    newCollection = ""
+                }) { Text("Ekle") }
+            }
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(collections) { c -> FilterChip(selected = true, onClick = { collections = collections - c }, label = { Text(c) }, leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }) }
+                items(others) { c -> FilterChip(selected = false, onClick = { collections = collections + c }, label = { Text("+ $c") }) }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

@@ -35,7 +35,10 @@ data class ProgressRecord(
     val position: Int,
     val scrollFraction: Double,
     val progress: Double,
-    val updatedAt: String
+    val updatedAt: String,
+    /** Konumu kaydeden cihazın adı ve o konumdaki kısa metin (çakışma ekranında gösterilir). */
+    val device: String? = null,
+    val snippet: String? = null
 )
 
 @Serializable
@@ -130,7 +133,11 @@ class SyncManager(
     private val vocab: VocabStore,
     private val bookmarks: BookmarkStore,
     private val tracker: ReadingTracker,
-    private val settings: ReaderSettings
+    private val settings: ReaderSettings,
+    private val knownWords: KnownWordStore,
+    private val bookCards: BookCardStore,
+    /** Bu cihazın insan okunur adı (progress.json `device`). */
+    private val deviceLabel: String = android.os.Build.MODEL ?: "Android"
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("reader_sync", Context.MODE_PRIVATE)
@@ -266,6 +273,38 @@ class SyncManager(
                 push(ItemsFile(items = items, deleted = del), name, files, raw)
             }
 
+            // 3a. known-words.json
+            run {
+                val name = "known-words.json"
+                val (remote, raw) = fetch<ItemsFile<KnownWord>>(name, files)
+                val (items, del) = SyncMerge.items(
+                    local = knownWords.items.value,
+                    remote = remote?.items ?: emptyList(),
+                    localDeleted = knownWords.deleted,
+                    remoteDeleted = remote?.deleted ?: emptyMap(),
+                    idOf = { it.id },
+                    stampOf = { it.stamp }
+                )
+                withContext(Dispatchers.Main) { knownWords.replaceFromSync(items, del) }
+                push(ItemsFile(items = items, deleted = del), name, files, raw)
+            }
+
+            // 3a'. bookcards.json
+            run {
+                val name = "bookcards.json"
+                val (remote, raw) = fetch<ItemsFile<BookCard>>(name, files)
+                val (items, del) = SyncMerge.items(
+                    local = bookCards.items.value,
+                    remote = remote?.items ?: emptyList(),
+                    localDeleted = bookCards.deleted,
+                    remoteDeleted = remote?.deleted ?: emptyMap(),
+                    idOf = { it.id },
+                    stampOf = { it.stamp }
+                )
+                withContext(Dispatchers.Main) { bookCards.replaceFromSync(items, del) }
+                push(ItemsFile(items = items, deleted = del), name, files, raw)
+            }
+
             // 3b. library.json
             run {
                 val name = "library.json"
@@ -305,19 +344,21 @@ class SyncManager(
                                 library.offerRemoteProgress(
                                     b.id,
                                     com.kursat.reader.model.LibraryStore.RemoteProgressOffer(
-                                        r.position, r.scrollFraction, r.progress, r.updatedAt
+                                        r.position, r.scrollFraction, r.progress, r.updatedAt, r.device, r.snippet
                                     )
                                 )
                             }
                         }
                     } else {
                         withContext(Dispatchers.Main) { library.clearRemoteOffer(b.id) }
-                        if (b.progressUpdatedAt != null) {
+                        if (b.progressUpdatedAt != null && !(r != null && remoteStamp == localStamp)) {
                             merged[key] = ProgressRecord(
                                 position = b.position,
                                 scrollFraction = b.scrollFraction,
                                 progress = b.progress,
-                                updatedAt = b.progressUpdatedAt
+                                updatedAt = b.progressUpdatedAt,
+                                device = deviceLabel,
+                                snippet = b.snippet
                             )
                         }
                     }

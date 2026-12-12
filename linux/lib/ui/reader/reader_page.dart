@@ -1,0 +1,477 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+import 'package:webview_cef/webview_cef.dart';
+
+import '../../ai/prompts.dart';
+import '../../app/app_state.dart';
+import '../../model/enums.dart';
+import '../../model/reading_tracker.dart';
+import '../../model/settings.dart';
+import '../../reader/epub_reader_model.dart';
+import '../ai/ai_panel.dart';
+import '../ai/chat_view.dart';
+import '../ai/study_views.dart';
+import '../shared/book_cards_panel.dart';
+import '../shared/book_dialogs.dart';
+import '../shared/book_tools.dart';
+import '../../model/focus.dart';
+import '../shared/focus_ui.dart';
+import 'rsvp_overlay.dart';
+import '../shared/position_conflict.dart';
+import '../shared/speech_bar.dart';
+import 'reader_panels.dart';
+
+enum SidePanel { none, ai, chat, study, hardWords, contents, search, settings, relation, cards }
+
+class ReaderPage extends StatefulWidget {
+  final String bookId;
+  final String? jumpToHighlightId;
+  const ReaderPage({super.key, required this.bookId, this.jumpToHighlightId});
+
+  @override
+  State<ReaderPage> createState() => _ReaderPageState();
+}
+
+class _ReaderPageState extends State<ReaderPage> {
+  late final EpubReaderModel model = EpubReaderModel(context.read<AppState>(), widget.bookId);
+  SidePanel panel = SidePanel.none;
+
+  @override
+  void initState() {
+    super.initState();
+    model.addListener(_onModel);
+    model.init().then((_) {
+      final id = widget.jumpToHighlightId;
+      final h = id == null || !mounted ? null : model.app.highlights.byId(id);
+      if (h != null) model.jumpAfterOpen(h);
+    });
+  }
+
+  @override
+  void dispose() {
+    model.removeListener(_onModel);
+    model.dispose();
+    super.dispose();
+  }
+
+  SidePanel? _autoOpened;
+  String? _conflictShownFor;
+
+  Future<void> _showConflict() async {
+    final r = model.remotePos;
+    if (r == null) return;
+    final c = await showPositionConflict(context, local: model.localPos, remote: r);
+    if (c != null) model.resolveConflict(c);
+  }
+
+  void _onModel() {
+    if (!mounted) return;
+    // Yapay zekâ yanıtı, çalışma seti vb. geldiğinde ilgili paneli aç.
+    if (model.ready) {
+      if (model.ai.isPresented && panel != SidePanel.ai && _autoOpened != SidePanel.ai) {
+        _autoOpened = SidePanel.ai;
+        setState(() => panel = SidePanel.ai);
+      } else if (!model.ai.isPresented) {
+        _autoOpened = null;
+        if (panel == SidePanel.ai) setState(() => panel = SidePanel.none);
+      }
+      if (model.cardsOpen && panel != SidePanel.cards) setState(() => panel = SidePanel.cards);
+      if (model.openChat) {
+        model.chatOpened();
+        setState(() => panel = SidePanel.chat);
+      }
+      if (model.study != null && panel != SidePanel.study) setState(() => panel = SidePanel.study);
+      if (model.hardWords != null && panel != SidePanel.hardWords) setState(() => panel = SidePanel.hardWords);
+    }
+    final offer = model.ready ? model.remoteOffer : null;
+    if (offer != null && _conflictShownFor != offer.updatedAt) {
+      _conflictShownFor = offer.updatedAt;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showConflict();
+      });
+    }
+    final a = model.alertMessage;
+    if (a != null) {
+      model.dismissAlert();
+      showDialog<void>(context: context, builder: (c) => AlertDialog(content: Text(a), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Tamam'))]));
+    }
+    setState(() {});
+  }
+
+  void _toggle(SidePanel p) => setState(() {
+        if (panel == p) {
+          panel = SidePanel.none;
+        } else {
+          panel = p;
+        }
+      });
+
+  void _closePanel() {
+    if (panel == SidePanel.ai) model.ai.dismiss();
+    if (panel == SidePanel.study) model.dismissStudy();
+    if (panel == SidePanel.hardWords) model.dismissHardWords();
+    setState(() => panel = SidePanel.none);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rs = context.watch<ReaderSettings>();
+    final theme = rs.state.theme;
+    final chromeBrightness = theme.isDark ? Brightness.dark : Brightness.light;
+    return Theme(
+      data: Theme.of(context).copyWith(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepOrange, brightness: chromeBrightness, surface: theme.bg),
+        scaffoldBackgroundColor: theme.bg,
+      ),
+      child: Builder(builder: (context) => _scaffold(context, rs, theme)),
+    );
+  }
+
+  Widget _scaffold(BuildContext context, ReaderSettings rs, ReaderTheme theme) {
+    if (model.loadError != null) {
+      return Scaffold(appBar: AppBar(), body: Center(child: Text(model.loadError!)));
+    }
+    if (!model.ready) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
+    }
+    final book = model.book;
+    final focusing = context.watch<FocusController>().phase == FocusPhase.focus;
+    final width = MediaQuery.sizeOf(context).width;
+    final panelWidth = math.min(460.0, width * 0.45);
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, e) {
+        if (e is KeyUpEvent) return KeyEventResult.ignored;
+        final k = e.logicalKey;
+        if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) { model.js('window.__llmTurn(1)'); return KeyEventResult.handled; }
+        if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) { model.js('window.__llmTurn(-1)'); return KeyEventResult.handled; }
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
+      backgroundColor: theme.bg,
+      appBar: focusing
+          ? AppBar(
+              backgroundColor: theme.bg,
+              foregroundColor: theme.text,
+              elevation: 0,
+              title: Text(model.chapterTitle(model.chapterIndex), style: const TextStyle(fontSize: 14), overflow: TextOverflow.ellipsis),
+              actions: const [FocusButton(), SizedBox(width: 8)],
+            )
+          : AppBar(
+        backgroundColor: theme.bg,
+        foregroundColor: theme.text,
+        elevation: 0,
+        titleSpacing: 0,
+        title: Text(model.chapterTitle(model.chapterIndex), style: const TextStyle(fontSize: 15), overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            tooltip: model.hasBookmarkHere ? 'Yer imini kaldır' : 'Yer imi ekle',
+            icon: Icon(model.hasBookmarkHere ? Icons.bookmark : Icons.bookmark_outline),
+            onPressed: model.toggleBookmark,
+          ),
+          IconButton(tooltip: 'İçindekiler, yer imleri, vurgular', icon: const Icon(Icons.list), onPressed: () => _toggle(SidePanel.contents)),
+          IconButton(tooltip: 'Kitapta ara', icon: const Icon(Icons.search), onPressed: () => _toggle(SidePanel.search)),
+          IconButton(
+            tooltip: 'Ekranı çevir',
+            icon: model.isTranslatingPage ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.translate),
+            onPressed: model.isTranslatingPage ? null : model.translateVisible,
+          ),
+          IconButton(
+            tooltip: model.translationsHidden ? 'Çevirileri göster' : 'Çevirileri gizle',
+            icon: Icon(model.translationsHidden ? Icons.visibility_off : Icons.visibility_outlined),
+            onPressed: model.toggleTranslations,
+          ),
+          const FocusButton(),
+          IconButton(tooltip: 'Hız okuma', icon: const Icon(Icons.bolt_outlined), onPressed: model.openRsvp),
+          IconButton(
+            tooltip: model.speech.isActive ? 'Sesli okumayı durdur' : 'Sesli oku',
+            icon: Icon(model.speech.isActive ? Icons.headset_off_outlined : Icons.headphones_outlined),
+            onPressed: model.speech.isActive ? model.speech.stop : model.speech.start,
+          ),
+          IconButton(tooltip: 'Kitapla sohbet', icon: const Icon(Icons.chat_bubble_outline), onPressed: () => _toggle(SidePanel.chat)),
+          _aiMenu(),
+          IconButton(tooltip: 'Görünüm', icon: const Icon(Icons.text_fields), onPressed: () => _toggle(SidePanel.settings)),
+        ],
+      ),
+      body: Row(children: [
+        Expanded(
+          child: Stack(children: [
+            Positioned.fill(child: WebView(model.web)),
+            if (model.rsvpOpen) Positioned.fill(child: RsvpOverlay(model: model)),
+            Positioned(top: 8, left: 0, right: 0, child: Center(child: _selectionBar())),
+            if (model.atChapterEnd && !model.hasSelection && !model.rsvpOpen && model.study == null)
+              Positioned(
+                bottom: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Material(
+                    elevation: 6,
+                    shape: const StadiumBorder(),
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: () => model.isBookEnd
+                          ? showDialog<void>(context: context, builder: (_) => BookWrapUpDialog(book: model.book))
+                          : model.prepareStudy(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(model.isBookEnd ? Icons.celebration : Icons.school, size: 18),
+                          const SizedBox(width: 8),
+                          Text(model.isBookEnd ? 'Kitabı bitirdin: karneni gör' : 'Bölümü pekiştir', style: const TextStyle(fontWeight: FontWeight.w600)),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(left: 12, right: 12, bottom: 8, child: Column(mainAxisSize: MainAxisSize.min, children: [SpeechBar(speech: model.speech), ..._banners()])),
+            if (model.toast != null)
+              Positioned(
+                bottom: 70,
+                left: 0,
+                right: 0,
+                child: Center(child: Material(color: Colors.black87, borderRadius: BorderRadius.circular(20), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(model.toast!, style: const TextStyle(color: Colors.white))))),
+              ),
+            if (model.glossTap != null) Positioned(left: 24, right: 24, bottom: 70, child: Center(child: _glossCard(model.glossTap!))),
+            if (model.footnote != null) Positioned(left: 24, right: 24, bottom: 60, child: Center(child: _footnoteCard(model.footnote!))),
+          ]),
+        ),
+        if (panel != SidePanel.none && !focusing) ...[
+          const VerticalDivider(width: 1),
+          SizedBox(width: panelWidth, child: _panelBody()),
+        ],
+      ]),
+      bottomNavigationBar: focusing ? null : _bottomBar(book, theme),
+      // Vurgu düzenleyici
+      floatingActionButton: null,
+    ).wrapEditor(model, context),
+    );
+  }
+
+  Widget _aiMenu() => PopupMenuButton<String>(
+        tooltip: 'Yapay zekâ araçları',
+        icon: const Icon(Icons.auto_awesome),
+        onSelected: (v) async {
+          switch (v) {
+            case 'summary':
+              await model.summarizeChapter();
+            case 'study':
+              await model.prepareStudy();
+            case 'hard':
+              await model.prepareHardWords();
+            case 'insights':
+              await model.generateInsights();
+            case 'learn':
+              model.app.settings.update((x) => x.copyWith(learnMode: !x.learnMode));
+            case 'gloss':
+              await model.glossVisible();
+            case 'glossToggle':
+              model.toggleGlosses();
+            case 'glossClear':
+              model.clearGlosses();
+            case 'clearTr':
+              model.clearTranslations();
+            case 'relation':
+              setState(() => panel = SidePanel.relation);
+            case 'cards':
+              setState(() => panel = SidePanel.cards);
+            case 'recap':
+              model.askBook(Prompts.recap);
+            case 'cast':
+              model.askBook(Prompts.cast);
+          }
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'summary', child: Text('Bölümü özetle')),
+          const PopupMenuItem(value: 'study', child: Text('Bölümü pekiştir (quiz, kavramlar)')),
+          const PopupMenuItem(value: 'hard', child: Text('Zor kelimeler')),
+          const PopupMenuItem(value: 'insights', child: Text('Bölümün içgörülerini çıkar')),
+          const PopupMenuDivider(),
+          const PopupMenuItem(value: 'recap', child: Text('Şimdiye kadar ne oldu?')),
+          const PopupMenuItem(value: 'cast', child: Text('Karakter / kavram rehberi')),
+          const PopupMenuItem(value: 'cards', child: Text('Kitap kartları')),
+          const PopupMenuItem(value: 'relation', child: Text('İlişki haritası')),
+          const PopupMenuDivider(),
+          CheckedPopupMenuItem(value: 'learn', checked: model.app.settings.state.learnMode, child: const Text('Dil öğrenme modu')),
+          const PopupMenuItem(value: 'gloss', child: Text('Kelime ipuçları ekle')),
+          PopupMenuItem(value: 'glossToggle', child: Text(model.glossesHidden ? 'İpuçlarını göster' : 'İpuçlarını gizle')),
+          const PopupMenuItem(value: 'glossClear', child: Text('İpuçlarını sil')),
+          const PopupMenuItem(value: 'clearTr', child: Text('Çevirileri sil')),
+        ],
+      );
+
+  Widget _panelBody() => switch (panel) {
+        SidePanel.ai => AIPanel(ai: model.ai),
+        SidePanel.chat => ChatView(chat: model.chat, onClose: _closePanel),
+        SidePanel.study => model.study == null ? const SizedBox() : ChapterStudyView(model: model.study!, onClose: _closePanel),
+        SidePanel.hardWords => model.hardWords == null ? const SizedBox() : HardWordsView(model: model.hardWords!, onClose: _closePanel),
+        SidePanel.contents => ContentsPanel(model: model, onClose: _closePanel),
+        SidePanel.search => SearchPanel(model: model, onClose: _closePanel),
+        SidePanel.settings => ReaderSettingsPanel(onClose: _closePanel),
+        SidePanel.cards => BookCardsPanel(bookId: model.bookId, chapter: model.chapterIndex, onUpdate: model.updateBookCards, focusCardId: model.focusCardId, onClose: () { model.closeCards(); _closePanel(); }),
+        SidePanel.relation => RelationMapPanel(app: model.app, bookTitle: model.book.title, contextProvider: model.buildChatContext, onClose: _closePanel),
+        SidePanel.none => const SizedBox(),
+      };
+
+  Widget _selectionBar() {
+    if (!model.hasSelection) return const SizedBox();
+    Widget b(String label, IconData icon, SelectionAction a) => TextButton.icon(
+          onPressed: () => model.perform(a),
+          icon: Icon(icon, size: 18),
+          label: Text(label),
+        );
+    return Material(
+      elevation: 6,
+      borderRadius: BorderRadius.circular(12),
+      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Wrap(children: [
+          b('Vurgula', Icons.border_color, SelectionAction.highlight),
+          b('Not', Icons.edit_note, SelectionAction.note),
+          b('Açıkla', Icons.lightbulb_outline, SelectionAction.explain),
+          b('Paragrafı çevir', Icons.translate, SelectionAction.translateParagraph),
+          b('Cümleyi çöz', Icons.account_tree_outlined, SelectionAction.grammar),
+          b('Kim/Ne?', Icons.person_search, SelectionAction.xray),
+          b('Kart', Icons.badge_outlined, SelectionAction.card),
+          b('Eleştir', Icons.psychology_alt_outlined, SelectionAction.critique),
+          if (model.app.settings.state.learnMode) b('Biliyorum', Icons.done_all, SelectionAction.known),
+          b(model.rangeAnchor == null ? 'Buradan başla' : 'Burada bitir', Icons.flag_outlined, SelectionAction.range),
+        ]),
+      ),
+    );
+  }
+
+  List<Widget> _banners() {
+    Widget bar(String text, List<Widget> actions) => Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Material(
+            elevation: 4,
+            borderRadius: BorderRadius.circular(12),
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(children: [Expanded(child: Text(text)), ...actions]),
+            ),
+          ),
+        );
+    return [
+      if (model.remoteOffer != null)
+        bar('${model.remoteOffer!.device ?? 'Diğer cihazda'} kaldığın yer: ${model.remoteLabel}', [
+          TextButton(onPressed: _showConflict, child: const Text('Karşılaştır')),
+          TextButton(onPressed: model.acceptRemote, child: const Text('Oraya geç')),
+          TextButton(onPressed: model.keepLocalPosition, child: const Text('Burada kal')),
+        ]),
+      if (model.returnPoint != null)
+        bar('Atladın · önceki yer: ${model.returnLabel}', [
+          TextButton(onPressed: model.returnFromJump, child: const Text('Geri dön')),
+          TextButton(onPressed: model.keepJump, child: const Text('Kalıcı olsun')),
+        ]),
+      if (model.rangeAnchor != null)
+        bar('İşaretleme başladı: “${model.rangeAnchor!.preview}” — bitireceğin yeri seç', [
+          TextButton(onPressed: model.cancelRange, child: const Text('İptal')),
+        ]),
+      if (model.resumeDays != null)
+        bar('${model.resumeDays} gündür bu kitaba bakmadın.', [
+          TextButton(onPressed: model.askResume, child: const Text('Kaldığın yeri hatırlat')),
+          IconButton(icon: const Icon(Icons.close, size: 18), onPressed: model.dismissResume),
+        ]),
+    ];
+  }
+
+  Widget _glossCard(GlossTap t) => ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Material(
+          elevation: 8,
+          borderRadius: BorderRadius.circular(14),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t.word, style: Theme.of(context).textTheme.titleLarge),
+              Text(t.gloss, style: Theme.of(context).textTheme.bodyLarge),
+              const SizedBox(height: 8),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: model.dismissGlossTap, child: const Text('Kapat')),
+                TextButton(onPressed: () => model.addGlossToVocab(t), child: const Text('Deftere ekle')),
+                FilledButton(onPressed: () => model.knowGlossWord(t), child: const Text('Biliyorum')),
+              ]),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _footnoteCard(FootnoteInfo f) => ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 280),
+        child: Material(
+          elevation: 8,
+          borderRadius: BorderRadius.circular(14),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Flexible(child: SingleChildScrollView(child: SelectableText(f.text))),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => model.translateFootnote(f), child: const Text('Çevir')),
+                TextButton(onPressed: () => model.showFootnoteInText(f), child: const Text('Metinde göster')),
+                TextButton(onPressed: model.dismissFootnote, child: const Text('Kapat')),
+              ]),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _bottomBar(book, ReaderTheme theme) {
+    final tracker = context.watch<ReadingTracker>();
+    final paged = model.app.settings.state.readingMode == ReadingMode.paged;
+    final left = tracker.secondsToRead(model.bookWordsLeft);
+    final chapLeft = tracker.secondsToRead(model.chapterWordsLeft);
+    return BottomAppBar(
+      height: 44,
+      color: theme.bg,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(children: [
+        IconButton(tooltip: 'Önceki bölüm', icon: const Icon(Icons.skip_previous), onPressed: model.chapterIndex > 0 ? model.previousChapter : null),
+        IconButton(tooltip: 'Önceki sayfa', icon: const Icon(Icons.chevron_left), onPressed: () => model.turn(-1)),
+        Expanded(
+          child: Text(
+            [
+              if (book.pageText != null) book.pageText!,
+              '%${(book.progress * 100).round()}',
+              if (paged && model.pageTotal > 0) 'bölümde ${model.pageCur}/${model.pageTotal}',
+              if (book.totalWords > 0) 'bölümde ~${durationText(chapLeft)} · kitapta ~${durationText(left)}',
+            ].join('  ·  '),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: theme.text.withValues(alpha: 0.8)),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        IconButton(tooltip: 'Sonraki sayfa', icon: const Icon(Icons.chevron_right), onPressed: () => model.turn(1)),
+        IconButton(tooltip: 'Sonraki bölüm', icon: const Icon(Icons.skip_next), onPressed: model.chapterIndex < model.pkg.spine.length - 1 ? model.nextChapter : null),
+      ]),
+    );
+  }
+}
+
+/// Vurgu düzenleyici iletişim kutusunu Scaffold üstüne bağlar.
+extension _EditorOverlay on Scaffold {
+  Widget wrapEditor(EpubReaderModel model, BuildContext context) {
+    final h = model.editing;
+    if (h == null) return this;
+    return Stack(children: [
+      this,
+      Positioned.fill(
+        child: Container(
+          color: Colors.black38,
+          alignment: Alignment.center,
+          child: HighlightEditor(key: ValueKey(h.id), model: model, highlight: h, focusNote: model.editingFocusNote),
+        ),
+      ),
+    ]);
+  }
+}

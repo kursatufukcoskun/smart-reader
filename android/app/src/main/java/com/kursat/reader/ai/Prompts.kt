@@ -72,10 +72,13 @@ object Prompts {
     }
 
     /** Zor kelimelerin üstüne yazılacak kısa karşılıkları ister (paragraf başına en çok `perParagraph`). */
-    fun glossBatch(items: List<Pair<Int, String>>, perParagraph: Int): String {
+    fun glossBatch(items: List<Pair<Int, String>>, perParagraph: Int, level: String? = null, known: List<String> = emptyList()): String {
         val body = items.joinToString("\n\n") { "[${it.first}] ${it.second}" }
+        val levelLine = if (level == null) "" else
+            "\nOkurun dil seviyesi CEFR $level: YALNIZCA bu seviyenin ÜSTÜNDEKİ (okurun büyük olasılıkla bilmediği) kelimeleri ve deyimleri seç; seviyesine uygun ya da daha kolay kelimeleri seçme." +
+                (if (known.isEmpty()) "" else "\nOkurun zaten bildiği şu kelimeleri ASLA seçme: ${known.joinToString(", ")}")
         return """
-            Aşağıdaki numaralı paragraflarda, ana dili $lang olan bir dil öğrencisi için ZOR ya da ileri düzey kelime ve deyimleri seç (sık kullanılan, basit kelimeleri seçme). Paragraf başına EN ÇOK $perParagraph tane. Her seçim için paragraftaki BAĞLAMA uygun, kısa (1-3 kelime) $lang karşılık ver. Kelimeyi metinde geçtiği gibi AYNEN yaz.
+            Aşağıdaki numaralı paragraflarda, ana dili $lang olan bir dil öğrencisi için ZOR ya da ileri düzey kelime ve deyimleri seç (sık kullanılan, basit kelimeleri seçme). Paragraf başına EN ÇOK $perParagraph tane. Her seçim için paragraftaki BAĞLAMA uygun, kısa (1-3 kelime) $lang karşılık ver. Kelimeyi metinde geçtiği gibi AYNEN yaz.$levelLine
             Yalnızca JSON dizisi döndür, başka hiçbir şey yazma:
             [{"id":1,"words":[["kelime","karşılık"],["deyim","karşılık"]]}]
 
@@ -216,10 +219,10 @@ object Prompts {
         • Başlık (#), tablo ve kod bloğu kullanma; yalnızca **kalın**, *italik* ve satır başında "• " kullan. Kısa ve net ol.
     """.trimIndent()
 
-    fun hardWords(text: String, bookTitle: String): String = """
+    fun hardWords(text: String, bookTitle: String, level: String? = null, known: List<String> = emptyList()): String = """
         Kitap: $bookTitle
 
-        Aşağıdaki metni okuyacak kişinin ana dili $lang, metnin dilini orta-ileri (B2) seviyede biliyor. Metinden, bu kişinin büyük olasılıkla bilmeyeceği 15-25 kelime/ifade seç (nadir, edebi, deyimsel, çok anlamlı). Özel isimleri ve çok basit kelimeleri seçme. Kelimeleri metinde geçiş sırasına göre ver, sözlük (temel) biçimiyle yaz.
+        Aşağıdaki metni okuyacak kişinin ana dili $lang, metnin dilini ${level ?: "orta-ileri (B2)"} seviyede biliyor. Metinden, bu kişinin büyük olasılıkla bilmeyeceği 15-25 kelime/ifade seç (nadir, edebi, deyimsel, çok anlamlı). Özel isimleri ve çok basit kelimeleri seçme. Kelimeleri metinde geçiş sırasına göre ver, sözlük (temel) biçimiyle yaz.${if (known.isEmpty()) "" else "\nOkurun zaten bildiği şu kelimeleri seçme: ${known.joinToString(", ")}"}
 
         Her satır tam olarak şu biçimde olsun, başka hiçbir metin yazma:
         kelime | tür (isim/fiil/sıfat/zarf/deyim; $lang dilinde yaz) | $lang karşılığı (bu bağlamdaki) | metinden kısa bir örnek cümle (metnin orijinal dilinde)
@@ -358,5 +361,35 @@ object Prompts {
             id to m.groupValues[2].trim()
         }.toList()
     }
+
+    /** Kitap kartları: okunan metinden kişi/yer/kavram kartları (mevcut kartları günceller). */
+    fun bookCards(bookTitle: String, context: String, existing: String): String = """
+        Aşağıda "$bookTitle" kitabının, okurun şu ana kadar okuduğu kısmı var.
+        <kitap>
+        $context
+        </kitap>
+        ${if (existing.isEmpty()) "" else "\nOkurun zaten sahip olduğu kartlar (aynı varlıkla ilgili yeni bilgi varsa AYNI adla yeniden yaz ve özeti güncelle):\n$existing\n"}
+        Metne dayanarak okurun hatırlaması gereken en önemli varlıklar için bilgi kartları çıkar: kişiler/karakterler, önemli yerler, kavramlar/terimler, gruplar/kurumlar.
+        Kurallar:
+        • En çok 20 kart; yalnızca metinde gerçekten önemli rol oynayanlar.
+        • "summary": o varlığın okunan kısma göre kim/ne olduğunu 1-3 cümleyle $lang dilinde anlat. SPOILER VERME: metinde henüz olmayan hiçbir şeyi ima etme.
+        • "kind": person, place, concept, org veya other.
+        • "aliases": metinde geçen diğer adlar/lakaplar (yoksa boş dizi).
+        Yalnızca JSON döndür, başka bir şey yazma:
+        {"cards":[{"name":"...","kind":"person","aliases":["..."],"summary":"..."}]}
+    """.trimIndent()
+
+    /** Tek bir terim için kart (seçili kelime/ifade). */
+    fun bookCardFor(term: String, bookTitle: String, context: String, existing: String): String = """
+        Kitap: $bookTitle
+        Aşağıda okurun şu ana kadar okuduğu kısım var.
+        <kitap>
+        $context
+        </kitap>
+        ${if (existing.isEmpty()) "" else "\nMevcut kart: $existing\n"}
+        "$term" için bir bilgi kartı yaz: okunan kısma göre kim/ne olduğu, ilk nerede geçtiği ve şimdiye kadar öğrenilenler (1-3 cümle, $lang). SPOILER VERME.
+        Yalnızca JSON döndür:
+        {"cards":[{"name":"...","kind":"person|place|concept|org|other","aliases":["..."],"summary":"..."}]}
+    """.trimIndent()
 }
 

@@ -19,12 +19,20 @@ final class HardWordsModel: ObservableObject, Identifiable {
     private let text: String
     private let config: LLMConfig
     private let cacheKey: String
+    /// Dil öğrenme modunda CEFR seviyesi; bilinen kelimeleri eleme ve işaretleme bağlantıları.
+    private let level: String?
+    private let isKnown: ((String) -> Bool)?
+    let markKnown: ((String) -> Int)?
 
     @Published var items: [HardWord] = []
     @Published var isLoading = true
     @Published var error: String?
 
-    init(title: String, text: String, book: Book, config: LLMConfig, scopeKey: String) {
+    init(title: String, text: String, book: Book, config: LLMConfig, scopeKey: String,
+         level: String? = nil, isKnown: ((String) -> Bool)? = nil, markKnown: ((String) -> Int)? = nil) {
+        self.level = level
+        self.isKnown = isKnown
+        self.markKnown = markKnown
         self.title = title
         self.text = String(text.prefix(60_000))
         self.bookID = book.id
@@ -43,10 +51,10 @@ final class HardWordsModel: ObservableObject, Identifiable {
                 raw = cached
             } else {
                 raw = try await LLMClient.complete(config, system: Prompts.assistantSystem,
-                                                   user: Prompts.hardWords(text: text, bookTitle: bookTitle), maxTokens: 3000)
+                                                   user: Prompts.hardWords(text: text, bookTitle: bookTitle, level: level), maxTokens: 3000)
                 ResponseCache.shared.set(cacheKey, raw)
             }
-            items = Self.parse(raw)
+            items = Self.parse(raw).filter { !(isKnown?($0.word) ?? false) }
             if items.isEmpty { error = "Kelime listesi çıkarılamadı, tekrar deneyin." }
         } catch {
             self.error = error.localizedDescription
@@ -61,6 +69,12 @@ final class HardWordsModel: ObservableObject, Identifiable {
             guard parts.count >= 3, !parts[0].isEmpty, !parts[2].isEmpty else { return nil }
             return HardWord(word: parts[0], pos: parts[1], meaning: parts[2], context: parts.count > 3 ? parts[3] : "")
         }
+    }
+
+    /// "Biliyorum": kelimeyi bilinenlere ekler ve listeden kaldırır.
+    func know(_ w: HardWord) {
+        _ = markKnown?(w.word)
+        items.removeAll { $0.id == w.id }
     }
 
     func draft(_ w: HardWord) -> VocabDraft {
@@ -103,6 +117,11 @@ struct HardWordsView: View {
                             }
                         }
                         Spacer()
+                        if model.markKnown != nil {
+                            Button { model.know(w) } label: { Image(systemName: "checkmark.seal").font(.title3).foregroundStyle(.secondary) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Biliyorum (bir daha gösterme)")
+                        }
                         Button {
                             vocab.add(model.draft(w), explanation: model.explanation(w))
                         } label: {

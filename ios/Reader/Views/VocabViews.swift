@@ -258,7 +258,13 @@ struct ReviewView: View {
             }
             showBack = false
         } label: {
-            Text(title).frame(maxWidth: .infinity).padding(.vertical, 6)
+            VStack(spacing: 2) {
+                Text(title)
+                if let id = queue.first, let e = vocab.items.first(where: { $0.id == id }) {
+                    Text(vocab.previewInterval(e, grade: grade)).font(.caption2).opacity(0.85)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 6)
         }
         .buttonStyle(.borderedProminent)
         .tint(color)

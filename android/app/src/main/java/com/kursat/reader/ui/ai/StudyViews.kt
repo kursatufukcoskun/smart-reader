@@ -525,6 +525,11 @@ fun HardWordsSheet(
                                             Text("“${w.context}”", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
+                                    if (model.markKnown != null) {
+                                        IconButton(onClick = { model.know(w) }) {
+                                            Icon(Icons.Default.DoneAll, contentDescription = "Biliyorum (bir daha gösterme)", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                     IconButton(
                                         onClick = {
                                             if (!saved) vocab.add(draft, model.explanation(w))

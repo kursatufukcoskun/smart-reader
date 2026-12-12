@@ -14,6 +14,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +40,7 @@ fun DailyHighlightCard(onOpen: (Highlight) -> Unit) {
     val books by app.library.books.collectAsState()
     val settings by app.settings.state.collectAsState()
     var shift by remember { mutableIntStateOf(0) }
+    var quoteItem by remember { mutableStateOf<com.kursat.reader.ui.shared.QuoteItem?>(null) }
 
     val pool = remember(items) { items.filter { !it.isInsight && it.text.length in 30..400 }.sortedBy { it.id } }
     if (pool.isEmpty()) return
@@ -63,8 +67,9 @@ fun DailyHighlightCard(onOpen: (Highlight) -> Unit) {
             Text(h.bookTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { onOpen(h) }) { Text("Kitapta aç") }
-                TextButton(onClick = { QuoteCard.share(context, h.text, h.bookTitle, author, settings.theme) }) { Text("Paylaş") }
+                TextButton(onClick = { quoteItem = com.kursat.reader.ui.shared.QuoteItem(h.text, h.bookTitle, author, h.note, books.firstOrNull { it.id.equals(h.bookID, ignoreCase = true) }?.let { b -> com.kursat.reader.model.Paths.cover(b) }) }) { Text("Alıntı kartı") }
             }
         }
     }
+    quoteItem?.let { qi -> com.kursat.reader.ui.shared.QuoteCardSheet(items = listOf(qi), theme = settings.theme, onDismiss = { quoteItem = null }) }
 }

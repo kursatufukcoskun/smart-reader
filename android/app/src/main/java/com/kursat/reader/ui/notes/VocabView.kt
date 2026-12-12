@@ -454,24 +454,24 @@ fun ReviewDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            GradeButton("Bilmiyorum", Color(0xFFFF3B30), Modifier.weight(1f)) {
+                            GradeButton("Bilmiyorum", sub = vocab.previewInterval(current, ReviewGrade.again), color = Color(0xFFFF3B30), modifier = Modifier.weight(1f)) {
                                 vocab.review(current.id, ReviewGrade.again)
                                 queue = queue.drop(1) + current.id
                                 showBack = false
                             }
-                            GradeButton("Zor", Color(0xFFFF9500), Modifier.weight(1f)) {
+                            GradeButton("Zor", sub = vocab.previewInterval(current, ReviewGrade.hard), color = Color(0xFFFF9500), modifier = Modifier.weight(1f)) {
                                 vocab.review(current.id, ReviewGrade.hard)
                                 queue = queue.drop(1)
                                 done += 1
                                 showBack = false
                             }
-                            GradeButton("Biliyorum", Color(0xFF34C759), Modifier.weight(1f)) {
+                            GradeButton("Biliyorum", sub = vocab.previewInterval(current, ReviewGrade.good), color = Color(0xFF34C759), modifier = Modifier.weight(1f)) {
                                 vocab.review(current.id, ReviewGrade.good)
                                 queue = queue.drop(1)
                                 done += 1
                                 showBack = false
                             }
-                            GradeButton("Kolay", Color(0xFF007AFF), Modifier.weight(1f)) {
+                            GradeButton("Kolay", sub = vocab.previewInterval(current, ReviewGrade.easy), color = Color(0xFF007AFF), modifier = Modifier.weight(1f)) {
                                 vocab.review(current.id, ReviewGrade.easy)
                                 queue = queue.drop(1)
                                 done += 1
@@ -515,15 +515,20 @@ fun ReviewDialog(
 private fun GradeButton(
     title: String,
     color: Color,
+    sub: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = color),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp),
         modifier = modifier
     ) {
-        Text(title, maxLines = 1)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, maxLines = 1, fontSize = 13.sp)
+            Text(sub, maxLines = 1, fontSize = 11.sp)
+        }
     }
 }
 

@@ -322,7 +322,13 @@ data class ReaderSettingsState(
     /** Aylık Gemini ses bütçesi (USD), 0 = sınırsız */
     val ttsBudgetUSD: Double = 10.0,
     /** Çevrilerek okunan paragrafın çevirisini sayfaya da ekle (sayfa düzenini kaydırır, varsayılan kapalı) */
-    val ttsShowInPage: Boolean = false
+    val ttsShowInPage: Boolean = false,
+    /** Hız okuma (RSVP) hızı, kelime/dk */
+    val rsvpWpm: Int = 300,
+    /** Dil öğrenme modu: ipuçları ve zor kelimeler seviyeye (CEFR) göre seçilir; bilinen kelimeler elenir. */
+    val learnMode: Boolean = false,
+    val learnAuto: Boolean = false,
+    val learnLevel: String = "B1"
 ) {
     /** Seslendirmenin gerçek dili. */
     val ttsLanguage: TargetLanguage get() = TargetLanguage.fromCode(ttsLanguageCode) ?: targetLanguage
@@ -508,7 +514,11 @@ class ReaderSettings(context: Context) {
             geminiVoice = prefs.getString("geminiVoice", "Kore") ?: "Kore",
             geminiTTSModel = prefs.getString("geminiTTSModel", "gemini-3.8-flash-tts") ?: "gemini-3.8-flash-tts",
             ttsBudgetUSD = prefs.getFloat("ttsBudgetUSD", 10f).toDouble(),
-            ttsShowInPage = prefs.getBoolean("ttsShowInPage", false)
+            ttsShowInPage = prefs.getBoolean("ttsShowInPage", false),
+            rsvpWpm = prefs.getInt("rsvpWpm", 300),
+            learnMode = prefs.getBoolean("learnMode", false),
+            learnAuto = prefs.getBoolean("learnAuto", false),
+            learnLevel = prefs.getString("learnLevel", "B1") ?: "B1"
         )
     }
 
@@ -614,6 +624,10 @@ class ReaderSettings(context: Context) {
             .putString("geminiTTSModel", s.geminiTTSModel)
             .putFloat("ttsBudgetUSD", s.ttsBudgetUSD.toFloat())
             .putBoolean("ttsShowInPage", s.ttsShowInPage)
+            .putInt("rsvpWpm", s.rsvpWpm)
+            .putBoolean("learnMode", s.learnMode)
+            .putBoolean("learnAuto", s.learnAuto)
+            .putString("learnLevel", s.learnLevel)
             .apply()
     }
 }

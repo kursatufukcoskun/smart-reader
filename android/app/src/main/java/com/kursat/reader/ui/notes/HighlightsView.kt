@@ -22,6 +22,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -72,6 +75,9 @@ fun HighlightsView(
     var tag by remember { mutableStateOf<String?>(null) }
     var tagMenu by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Highlight?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var quoteItems by remember { mutableStateOf<List<com.kursat.reader.ui.shared.QuoteItem>?>(null) }
     val ai = remember { com.kursat.reader.ai.AIAssistant() }
 
     val filtered = remember(items, search, tag, books) {
@@ -144,6 +150,20 @@ fun HighlightsView(
                                 }
                             }
                         }
+                    }
+                    IconButton(onClick = { selecting = !selecting; selected = emptySet() }) {
+                        Icon(if (selecting) Icons.Default.Close else Icons.Default.Checklist, contentDescription = "Seç (toplu alıntı kartı)")
+                    }
+                    if (selecting) {
+                        TextButton(
+                            enabled = selected.isNotEmpty(),
+                            onClick = {
+                                quoteItems = items.filter { it.id in selected }.map { h ->
+                                    val bk = library.book(h.bookID)
+                                    com.kursat.reader.ui.shared.QuoteItem(h.text, h.bookTitle, bk?.author.orEmpty(), h.note, bk?.let { com.kursat.reader.model.Paths.cover(it) })
+                                }
+                            }
+                        ) { Text("Kart yap (${selected.size})") }
                     }
                     IconButton(onClick = { synthesize() }, enabled = filtered.isNotEmpty()) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = "Yapay zekâ ile sentezle")
@@ -223,13 +243,20 @@ fun HighlightsView(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        store.pendingJump = h
-                                        onJumpToBook(h.bookID)
+                                        if (selecting) {
+                                            selected = if (h.id in selected) selected - h.id else selected + h.id
+                                        } else {
+                                            store.pendingJump = h
+                                            onJumpToBook(h.bookID)
+                                        }
                                     }
                                     .padding(horizontal = 20.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
+                                if (selecting) {
+                                    androidx.compose.material3.Checkbox(checked = h.id in selected, onCheckedChange = { selected = if (it) selected + h.id else selected - h.id })
+                                }
                                 if (h.isInsight) {
                                     Text("✨", modifier = Modifier.width(20.dp))
                                 } else {
@@ -268,6 +295,12 @@ fun HighlightsView(
                                         )
                                     }
                                 }
+                                IconButton(onClick = {
+                                    val bk = library.book(h.bookID)
+                                    quoteItems = listOf(com.kursat.reader.ui.shared.QuoteItem(h.text, h.bookTitle, bk?.author.orEmpty(), h.note, bk?.let { com.kursat.reader.model.Paths.cover(it) }))
+                                }) {
+                                    Icon(Icons.Default.Image, contentDescription = "Alıntı kartı")
+                                }
                                 IconButton(onClick = { editing = h }) {
                                     Icon(Icons.Default.Edit, contentDescription = "Düzenle")
                                 }
@@ -283,6 +316,10 @@ fun HighlightsView(
     }
 
     com.kursat.reader.ui.shared.AIPanelSheet(ai = ai, vocab = vocab)
+
+    quoteItems?.let { qi ->
+        com.kursat.reader.ui.shared.QuoteCardSheet(items = qi, theme = settings.current.theme, onDismiss = { quoteItems = null; selecting = false; selected = emptySet() })
+    }
 
     editing?.let { h ->
         HighlightEditorSheet(

@@ -22,6 +22,9 @@ struct LibraryEntry: Codable, Identifiable, Equatable {
     var tags: [String]?
     var chapterWords: [Int]?
     var pagesTotal: Int?
+    var series: String?
+    var seriesIndex: Double?
+    var collections: [String]?
 }
 
 struct ProgressRecord: Codable, Equatable {
@@ -29,6 +32,9 @@ struct ProgressRecord: Codable, Equatable {
     var scrollFraction: Double
     var progress: Double
     var updatedAt: Date
+    /// Konumu kaydeden cihazın adı ve o konumdaki kısa metin (çakışma ekranında gösterilir).
+    var device: String?
+    var snippet: String?
 }
 struct ProgressFile: Codable {
     var version = 1
@@ -75,6 +81,28 @@ enum SyncMerge {
     }
 }
 
+extension SyncMerge {
+    /// Kimliği metin olan kayıtlar için (ör. "<dil>:<kelime>"): anahtarlar büyük harfe katlanarak birleşir.
+    static func stringItems<T>(local: [T], remote: [T], localDeleted: [String: Date], remoteDeleted: [String: Date],
+                               id: (T) -> String, stamp: (T) -> Date) -> (items: [T], deleted: [String: Date]) {
+        var deleted: [String: Date] = [:]
+        for (k, v) in localDeleted { deleted[k.uppercased()] = max(deleted[k.uppercased()] ?? .distantPast, v) }
+        for (k, v) in remoteDeleted { deleted[k.uppercased()] = max(deleted[k.uppercased()] ?? .distantPast, v) }
+        var map: [String: T] = [:]
+        for l in local { map[id(l).uppercased()] = l }
+        for r in remote {
+            let k = id(r).uppercased()
+            if let l = map[k], stamp(l) >= stamp(r) { continue }
+            map[k] = r
+        }
+        let kept = map.values.filter { item in
+            guard let d = deleted[id(item).uppercased()] else { return true }
+            return stamp(item) > d
+        }
+        return (kept.sorted { id($0).uppercased() < id($1).uppercased() }, deleted)
+    }
+}
+
 @MainActor
 final class SyncManager: ObservableObject {
     enum State: Equatable { case signedOut, idle, syncing, error(String) }
@@ -89,6 +117,8 @@ final class SyncManager: ObservableObject {
     private var highlights: HighlightStore?
     private var vocab: VocabStore?
     private var bookmarks: BookmarkStore?
+    private var knownWords: KnownWordStore?
+    private var bookCards: BookCardStore?
     private var tracker: ReadingTracker?
     private var settings: ReaderSettings?
     private var bag = Set<AnyCancellable>()
@@ -117,9 +147,14 @@ final class SyncManager: ObservableObject {
 
     var isSignedIn: Bool { auth.isSignedIn }
 
+    /// Bu cihazın insan okunur adı (progress.json `device`).
+    var deviceLabel: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : (UIDevice.current.userInterfaceIdiom == .mac ? "Mac" : "iPhone") }
+
     func attach(library: LibraryStore, highlights: HighlightStore, vocab: VocabStore, bookmarks: BookmarkStore,
+                knownWords: KnownWordStore, bookCards: BookCardStore,
                 tracker: ReadingTracker, settings: ReaderSettings) {
         guard self.library == nil else { return }
+        self.knownWords = knownWords; self.bookCards = bookCards
         self.library = library; self.highlights = highlights; self.vocab = vocab; self.bookmarks = bookmarks
         self.tracker = tracker; self.settings = settings
         state = auth.isSignedIn ? .idle : .signedOut
@@ -170,7 +205,7 @@ final class SyncManager: ObservableObject {
         guard auth.isSignedIn, library != nil else { return }
         // Bir senkron sürerken yeni istek gelirse (ör. yeni vurgu) bitince bir tur daha yapılır.
         if busy { pendingResync = true; return }
-        guard let library, let highlights, let vocab, let bookmarks, let tracker, let settings else { return }
+        guard let library, let highlights, let vocab, let bookmarks, let knownWords, let bookCards, let tracker, let settings else { return }
         busy = true
         state = .syncing
         var files: [String: String] = [:]
@@ -191,6 +226,11 @@ final class SyncManager: ObservableObject {
                 try await syncCollection(name: "bookmarks.json", files: files, drive: drive,
                                          local: bookmarks.items, localDeleted: bookmarks.deleted, stamp: { $0.stamp }) {
                     bookmarks.replaceFromSync(items: $0, deleted: $1)
+                }
+                try await syncKnownWords(files: files, drive: drive, store: knownWords)
+                try await syncCollection(name: "bookcards.json", files: files, drive: drive,
+                                         local: bookCards.items, localDeleted: bookCards.deleted, stamp: { $0.stamp }) {
+                    bookCards.replaceFromSync(items: $0, deleted: $1)
                 }
                 try await syncLibrary(files: files, drive: drive, library: library)
                 try await syncProgress(files: files, drive: drive, library: library)
@@ -243,6 +283,15 @@ final class SyncManager: ObservableObject {
         apply(merged.items, merged.deleted)
         let file = ItemsFile(items: merged.items, deleted: Dictionary(uniqueKeysWithValues: merged.deleted.map { ($0.key.uuidString, $0.value) }))
         try await push(file, name: name, files: files, drive: drive, remoteRaw: raw)
+    }
+
+    private func syncKnownWords(files: [String: String], drive: DriveClient, store: KnownWordStore) async throws {
+        let name = "known-words.json"
+        let (remote, raw) = try await fetch(ItemsFile<KnownWord>.self, name: name, files: files, drive: drive)
+        let merged = SyncMerge.stringItems(local: store.items, remote: remote?.items ?? [], localDeleted: store.deleted,
+                                           remoteDeleted: remote?.deleted ?? [:], id: { $0.id }, stamp: { $0.stamp })
+        store.replaceFromSync(items: merged.items, deleted: merged.deleted)
+        try await push(ItemsFile(items: merged.items, deleted: merged.deleted), name: name, files: files, drive: drive, remoteRaw: raw)
     }
 
     private func syncLibrary(files: [String: String], drive: DriveClient, library: LibraryStore) async throws {
@@ -328,13 +377,15 @@ final class SyncManager: ObservableObject {
                     library.applyRemoteProgress(b.id, position: r.position, scrollFraction: r.scrollFraction, updatedAt: r.updatedAt)
                 } else {
                     library.offerRemoteProgress(b.id, .init(position: r.position, scrollFraction: r.scrollFraction,
-                                                            progress: r.progress, updatedAt: r.updatedAt))
+                                                            progress: r.progress, updatedAt: r.updatedAt,
+                                                            device: r.device, snippet: r.snippet))
                 }
             } else {
                 library.clearRemoteOffer(b.id)
-                if b.progressUpdatedAt != nil {
+                if b.progressUpdatedAt != nil, !(remoteRec != nil && remoteRec?.updatedAt == localStamp) {
                     merged[key] = ProgressRecord(position: b.position, scrollFraction: b.scrollFraction,
-                                                 progress: b.progress, updatedAt: localStamp)
+                                                 progress: b.progress, updatedAt: localStamp,
+                                                 device: deviceLabel, snippet: b.snippet)
                 }
             }
         }

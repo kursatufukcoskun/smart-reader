@@ -48,7 +48,11 @@ data class VocabEntry(
     val reviews: Int = 0,
     val updatedAt: String? = null,
     /** null = kelime kartı; "card" = vurgudan üretilen soru/cevap kartı (word = soru, explanation = cevap). */
-    val kind: String? = null
+    val kind: String? = null,
+    /** FSRS durumu (isteğe bağlı; eski istemciler yok sayar, `box`/`dueAt` onlar için güncel tutulur). */
+    val stability: Double? = null,
+    val difficulty: Double? = null,
+    val lastReview: String? = null
 ) {
     val isCard: Boolean get() = kind == "card"
     val stamp: Instant get() = IsoDate.parseOrNull(updatedAt) ?: IsoDate.parse(addedAt)
@@ -85,12 +89,12 @@ class VocabStore {
         private set
 
     private var saveJob: Job? = null
+    /** Kelime kartı yeterince pekişince (aralık ≥ 16 gün) çağrılır: dil öğrenme modunda "bilinen" sayılır. */
+    var onMastered: ((VocabEntry) -> Unit)? = null
     private val file: File get() = File(Paths.base, "vocab.json")
     private val deletedFile: File get() = File(Paths.base, "vocab-deleted.json")
 
     companion object {
-        private val intervals = doubleArrayOf(0.0, 1.0, 3.0, 7.0, 16.0, 35.0)
-
         fun gloss(fromExplanation: String): String {
             val first = fromExplanation.lineSequence().firstOrNull { it.isNotBlank() } ?: fromExplanation
             return first.replace("*", "").trim().take(160)
@@ -173,29 +177,47 @@ class VocabStore {
         save()
     }
 
+    private fun gradeNum(g: ReviewGrade) = when (g) { ReviewGrade.again -> 1; ReviewGrade.hard -> 2; ReviewGrade.good -> 3; ReviewGrade.easy -> 4 }
+
+    private fun compute(e: VocabEntry, grade: ReviewGrade, now: Instant): Fsrs.Result {
+        // Eski kayıtlar (FSRS durumu yok): kutudan başlangıç kararlılığı türet.
+        var s = e.stability
+        var d = e.difficulty
+        if (s == null && e.reviews > 0) {
+            s = Fsrs.stabilityFromBox(e.box)
+            d = Fsrs.initialDifficulty(3)
+        }
+        val last = IsoDate.parseOrNull(e.lastReview)
+            ?: IsoDate.parseOrNull(e.dueAt)?.minusSeconds((Fsrs.stabilityFromBox(e.box) * 86_400).toLong())
+            ?: now
+        val elapsed = (now.epochSecond - last.epochSecond) / 86_400.0
+        return Fsrs.review(gradeNum(grade), s, d, elapsed)
+    }
+
+    /** Düğmelerin altındaki bir sonraki aralık tahmini. */
+    fun previewInterval(e: VocabEntry, grade: ReviewGrade): String = Fsrs.intervalText(compute(e, grade, Instant.now()).intervalDays)
+
+    /** FSRS ile bir sonraki tekrarı hesaplar. `box` ve `dueAt` eski (Leitner) istemciler için de güncel tutulur. */
     fun review(id: String, grade: ReviewGrade) {
         val list = _entries.value.toMutableList()
         val i = list.indexOfFirst { it.id.equals(id, ignoreCase = true) }
         if (i < 0) return
         val e = list[i]
-        val nextBox = when (grade) {
-            ReviewGrade.again -> 0
-            ReviewGrade.hard -> e.box
-            ReviewGrade.good -> min(e.box + 1, intervals.size - 1)
-            ReviewGrade.easy -> min(e.box + 2, intervals.size - 1)
-        }
-        var days = intervals[nextBox]
-        if (grade == ReviewGrade.hard) days = max(days * 0.5, 0.0)
-        val nextDueSeconds = if (days == 0.0) 10L * 60L else (days * 86_400.0).toLong()
-        val nextDue = Instant.ofEpochSecond(Instant.now().epochSecond + nextDueSeconds).toString()
+        val now = Instant.now()
+        val r = compute(e, grade, now)
+        val secs = if (r.intervalDays <= 0) 600L else (r.intervalDays * 86_400).toLong()
         list[i] = e.copy(
-            box = nextBox,
-            dueAt = nextDue,
+            box = Fsrs.boxFromInterval(r.intervalDays),
+            dueAt = Instant.ofEpochSecond(now.epochSecond + secs).toString(),
             reviews = e.reviews + 1,
-            updatedAt = IsoDate.now()
+            updatedAt = IsoDate.now(),
+            stability = r.stability,
+            difficulty = r.difficulty,
+            lastReview = IsoDate.now()
         )
         _entries.value = list
         scheduleSave()
+        if (!e.isCard && r.intervalDays >= 16) onMastered?.invoke(e)
     }
 
     fun exportText(): String {

@@ -39,7 +39,10 @@ data class EPUBPackage(
     val author: String,
     val spine: List<SpineItem>,
     val toc: List<TOCEntry>,
-    val coverFile: File?
+    val coverFile: File?,
+    /** Seri bilgisi (Calibre `calibre:series` ya da EPUB 3 `belongs-to-collection`). */
+    val series: String? = null,
+    val seriesIndex: Double? = null
 ) {
     class EPUBException(message: String) : Exception(message)
 
@@ -140,7 +143,9 @@ data class EPUBPackage(
                 author = opfData.author,
                 spine = spine,
                 toc = toc,
-                coverFile = cover?.takeIf { it.exists() }
+                coverFile = cover?.takeIf { it.exists() },
+                series = opfData.series?.trim()?.takeIf { it.isNotEmpty() },
+                seriesIndex = (opfData.seriesIndexRaw ?: opfData.collectionId?.let { opfData.groupPositions[it] })?.trim()?.toDoubleOrNull()
             )
         }
 
@@ -181,6 +186,10 @@ data class EPUBPackage(
             val spineIDs = mutableListOf<String>()
             var spineTOCID: String? = null
             var coverMetaID: String? = null
+            var series: String? = null
+            var seriesIndexRaw: String? = null
+            var collectionId: String? = null
+            val groupPositions = mutableMapOf<String, String>()
         }
 
         private fun parseOPF(file: File): OPFData {
@@ -191,6 +200,9 @@ data class EPUBPackage(
                     parser.setInput(fis, null)
                     var event = parser.eventType
                     val buffer = StringBuilder()
+                    var metaProp: String? = null
+                    var metaId: String? = null
+                    var metaRefines: String? = null
                     while (event != XmlPullParser.END_DOCUMENT) {
                         when (event) {
                             XmlPullParser.START_TAG -> {
@@ -223,9 +235,15 @@ data class EPUBPackage(
                                         data.spineTOCID = attr("toc")
                                     }
                                     "meta" -> {
-                                        if (attr("name") == "cover") {
+                                        val nm = attr("name")
+                                        if (nm == "cover") {
                                             attr("content")?.let { data.coverMetaID = it }
                                         }
+                                        if (nm == "calibre:series") data.series = attr("content")
+                                        if (nm == "calibre:series_index") data.seriesIndexRaw = attr("content")
+                                        metaProp = attr("property")
+                                        metaId = attr("id")
+                                        metaRefines = attr("refines")
                                     }
                                 }
                             }
@@ -237,6 +255,14 @@ data class EPUBPackage(
                                 when (localName(parser.name)) {
                                     "title" -> if (data.title.isEmpty() && text.isNotEmpty()) data.title = text
                                     "creator" -> if (data.author.isEmpty() && text.isNotEmpty()) data.author = text
+                                    "meta" -> {
+                                        if (metaProp == "belongs-to-collection" && data.series == null && text.isNotEmpty()) {
+                                            data.series = text
+                                            data.collectionId = metaId
+                                        }
+                                        if (metaProp == "group-position" && metaRefines != null) data.groupPositions[metaRefines!!.removePrefix("#")] = text
+                                        metaProp = null; metaId = null; metaRefines = null
+                                    }
                                 }
                                 buffer.clear()
                             }

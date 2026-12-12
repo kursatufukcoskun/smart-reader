@@ -163,6 +163,11 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
     let bookmarks: BookmarkStore
     @Published var toast: String?
     @Published var hardWords: HardWordsModel?
+    var knownWords: KnownWordStore?
+    var bookCards: BookCardStore?
+    @Published var cardsOpen = false
+    @Published var cardsFocus: UUID?
+    @Published var rsvpOpen = false
     @Published var dictionaryTerm: DictionaryTerm?
     let search = BookSearchModel()
     private lazy var finder = PDFFinder(doc: document)
@@ -436,6 +441,10 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
         book = b
         library.update(b)
         tracker.moved(to: Double(i) * wordsPerPageAvg)
+        if let t = document.page(at: i)?.string {
+            let snip = t.split(whereSeparator: \.isWhitespace).prefix(24).joined(separator: " ")
+            if !snip.isEmpty { library.setSnippet(book.id, String(snip.prefix(120))) }
+        }
     }
 
     private func sampleWordsPerPage() {
@@ -514,6 +523,14 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
                     vocab: VocabDraft.make(word: sel.text, paragraph: sel.paragraph, book: book)))
         case .highlight, .note, .range:
             break
+        case .known:
+            let words = sel.text.split(whereSeparator: { !($0.isLetter || $0 == "'" || $0 == "’" || $0 == "-") }).map(String.init)
+            guard !words.isEmpty, words.count <= 6 else { toast = "Bir kelime ya da kısa bir ifade seç"; return }
+            let n = knownWords?.mark(bookLang(sample: sel.paragraph), words) ?? 0
+            pdfView.clearSelection()
+            toast = n > 0 ? "\(n) kelime bilinenlere eklendi" : "Zaten biliniyor"
+        case .card:
+            makeCard(term: String(sel.text.prefix(60)))
         case .grammar:
             let words = sel.text.split(whereSeparator: \.isWhitespace).count
             let target = words >= 4 ? sel.text : sel.paragraph
@@ -614,8 +631,112 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
             toast = "Bu sayfalarda seçilebilir metin yok"
             return
         }
+        let learn = settings.learnMode
+        let lang = bookLang(sample: t)
+        let kw = knownWords
         hardWords = HardWordsModel(title: "Zor kelimeler: sayfa \(pageIndex + 1)–\(end)", text: t, book: book,
-                                   config: settings.config(.smart), scopeKey: "p\(pageIndex)-\(count)")
+                                   config: settings.config(.smart),
+                                   scopeKey: "p\(pageIndex)-\(count)" + (learn ? ":\(settings.learnLevel)" : ""),
+                                   level: learn ? settings.learnLevel : nil,
+                                   isKnown: kw.map { k in { w in k.isKnown(lang, w) } },
+                                   markKnown: kw.map { k in { w in k.mark(lang, [w]) } })
+    }
+
+    private var langCache: String?
+
+    func bookLang(sample: String) -> String {
+        if let l = langCache { return l }
+        let l = (LanguageDetect.detect(String(sample.prefix(3000))) ?? .en).rawValue
+        langCache = l
+        return l
+    }
+
+    // MARK: Kitap kartları
+
+    func updateBookCards() async -> String {
+        guard let store = bookCards else { return "Kart deposu hazır değil." }
+        do {
+            let ctx = await buildChatContext(budget: 250_000)
+            let r = try await BookCardService.updateAll(store: store, settings: settings, book: book, context: ctx, page: pageIndex)
+            return r.added + r.updated == 0 ? "Yeni kart çıkmadı." : "\(r.added) kart eklendi, \(r.updated) kart güncellendi."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func makeCard(term: String) {
+        guard let store = bookCards else { return }
+        toast = "“\(term)” için kart hazırlanıyor…"
+        Task {
+            do {
+                let ctx = await buildChatContext(budget: 250_000)
+                let card = try await BookCardService.forTerm(store: store, settings: settings, book: book, term: term, context: ctx, page: pageIndex)
+                cardsFocus = card.id
+                cardsOpen = true
+                pdfView.clearSelection()
+                toast = "Kart kaydedildi: \(card.name)"
+            } catch {
+                toast = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Hız okuma (sayfa tabanlı)
+
+    private var rsvpPage = 0
+
+    func rsvpWords() async -> (words: [String], start: Int) {
+        rsvpPage = pageIndex
+        let words = (document.page(at: pageIndex)?.string ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+        return (words, 0)
+    }
+
+    func rsvpNextChapter() async -> [String]? {
+        var p = rsvpPage + 1
+        while p < pageCount {
+            let w = (document.page(at: p)?.string ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+            if !w.isEmpty { rsvpPage = p; return w }
+            p += 1
+        }
+        return nil
+    }
+
+    func rsvpProgress(_ f: Double) {
+        let target = min(max(rsvpPage, 0), pageCount - 1)
+        if target != pageIndex { go(to: target) }
+    }
+
+    func openRsvp() {
+        speech.stopIfActive()
+        rsvpOpen = true
+    }
+
+    func closeRsvp(_ f: Double) {
+        rsvpOpen = false
+        rsvpProgress(f)
+    }
+
+    // MARK: Konum çakışması
+
+    var localPos: PosInfo {
+        PosInfo(whereText: "Sayfa \(pageIndex + 1)", progress: book.progress, when: book.progressUpdatedAt, snippet: book.snippet, device: nil)
+    }
+
+    var remotePos: PosInfo? {
+        remoteOffer.map { PosInfo(whereText: "Sayfa \($0.position + 1)", progress: $0.progress, when: $0.updatedAt, snippet: $0.snippet, device: $0.device) }
+    }
+
+    func resolveConflict(_ c: ConflictChoice) {
+        switch c {
+        case .stay:
+            keepLocalPosition()
+        case .jump:
+            acceptRemote()
+        case .jumpAndBookmark:
+            bookmarks.add(Bookmark(bookID: book.id, bookTitle: book.title, snippet: book.snippet ?? "", chapter: nil,
+                                   fraction: nil, page: pageIndex, location: "↩ Sayfa \(pageIndex + 1)"))
+            acceptRemote()
+        }
     }
 
     private func text(ofPages range: Range<Int>) -> String {
@@ -1002,6 +1123,8 @@ struct PDFLoader: View {
     @EnvironmentObject var highlights: HighlightStore
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var bookmarks: BookmarkStore
+    @EnvironmentObject var knownWords: KnownWordStore
+    @EnvironmentObject var bookCards: BookCardStore
     @State private var model: PDFReaderModel?
 
     var body: some View {
@@ -1017,6 +1140,8 @@ struct PDFLoader: View {
         .task {
             guard model == nil, let doc = PDFDocument(url: Paths.file(for: book)) else { return }
             let m = PDFReaderModel(book: book, document: doc, settings: settings, library: library, highlights: highlights, bookmarks: bookmarks, tracker: tracker)
+            m.knownWords = knownWords
+            m.bookCards = bookCards
             if let h = highlights.pendingJump, h.bookID == book.id {
                 highlights.pendingJump = nil
                 if let p = h.page { m.openAfterLayout(page: p) }
@@ -1030,6 +1155,8 @@ struct PDFReaderView: View {
     @ObservedObject var model: PDFReaderModel
     @EnvironmentObject var settings: ReaderSettings
     @State private var showTheme = false
+    @State private var showConflict = false
+    @State private var conflictFor: Date?
     @State private var showSearch = false
     @State private var showWrapUp = false
     @State private var showChat = false
@@ -1069,7 +1196,9 @@ struct PDFReaderView: View {
                     translate: { model.perform(.translateParagraph) },
                     highlight: { model.perform(.highlight) },
                     note: { model.perform(.note) },
-                    grammar: { model.perform(.grammar) })
+                    grammar: { model.perform(.grammar) },
+                    card: { model.perform(.card) },
+                    known: settings.learnMode ? { model.perform(.known) } : nil)
                 .padding(.bottom, 70)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -1191,6 +1320,12 @@ struct PDFReaderView: View {
                     Button("Pekiştir: son 10 sayfa (özet + quiz)") { model.prepareStudy(lastPages: 10) }
                     Button("Pekiştir: son 25 sayfa") { model.prepareStudy(lastPages: 25) }
                     Button("Zor kelimeler (5 sayfa)") { model.prepareHardWords(pages: 5) }
+                    Divider()
+                    Button { model.openRsvp() } label: { Label("Hız okuma", systemImage: "bolt.fill") }
+                    Button { settings.learnMode.toggle() } label: {
+                        Label(settings.learnMode ? "Dil öğrenme modunu kapat" : "Dil öğrenme modunu aç", systemImage: "character.book.closed")
+                    }
+                    Button { model.cardsOpen = true } label: { Label("Kitap kartları", systemImage: "rectangle.stack.person.crop") }
                 } label: { Image(systemName: "sparkles") }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -1222,6 +1357,29 @@ struct PDFReaderView: View {
         }
         .toast($model.toast)
         .sheet(item: $model.hardWords) { HardWordsView(model: $0).presentationDetents([.large]) }
+        .fullScreenCover(isPresented: $model.rsvpOpen) {
+            RsvpView(loadWords: { await model.rsvpWords() },
+                     nextChapter: { await model.rsvpNextChapter() },
+                     onProgress: { model.rsvpProgress($0) },
+                     onClose: { model.closeRsvp($0) })
+        }
+        .sheet(isPresented: $model.cardsOpen, onDismiss: { model.cardsFocus = nil }) {
+            BookCardsView(bookID: model.book.id, page: model.pageIndex,
+                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus)
+                .presentationDetents([.large])
+        }
+        .onAppear {
+            if let o = model.remoteOffer, o.updatedAt != conflictFor { conflictFor = o.updatedAt; showConflict = true }
+        }
+        .sheet(isPresented: $showConflict) {
+            if let r = model.remotePos {
+                PositionConflictSheet(local: model.localPos, remote: r, onChoice: { model.resolveConflict($0) })
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .onChange(of: model.remoteOffer) { _, o in
+            if let o, o.updatedAt != conflictFor { conflictFor = o.updatedAt; showConflict = true }
+        }
         .relationMapSheet(model.relationMap) { model.showRelationMap() }
         .sheet(item: $model.dictionaryTerm) { DictionarySheet(term: $0.term).ignoresSafeArea() }
         .sheet(isPresented: $showSearch) {

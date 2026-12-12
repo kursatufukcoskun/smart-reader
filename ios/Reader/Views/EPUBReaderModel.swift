@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import Combine
 
-enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range }
+enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range, known, card }
 
 /// Seçim menüsüne "Açıkla / Paragrafı Çevir" ekleyen WKWebView.
 final class ReaderWebView: WKWebView {
@@ -11,6 +11,8 @@ final class ReaderWebView: WKWebView {
     var onKey: ((Int) -> Void)?
     /// Sayfalar arası işaretleme başladıysa menüde "Burada bitir" görünür.
     var rangeActive = false
+    /// Dil öğrenme modu açıkken menüde "Biliyorum" görünür.
+    var learnActive = false
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let key = presses.first?.key,
@@ -54,7 +56,16 @@ final class ReaderWebView: WKWebView {
         let range = UIAction(title: rangeActive ? "Burada bitir" : "Buradan başla", image: UIImage(systemName: rangeActive ? "flag.checkered" : "flag")) { [weak self] _ in
             self?.onMenuAction?(.range)
         }
-        let menu = UIMenu(title: "", options: .displayInline, children: [dict, xray, explain, translate, hl, range, note, grammar, critique])
+        let card = UIAction(title: "Kitap kartı", image: UIImage(systemName: "rectangle.stack.person.crop")) { [weak self] _ in
+            self?.onMenuAction?(.card)
+        }
+        var children: [UIMenuElement] = [dict, xray, explain, translate, hl, range, note, grammar, critique, card]
+        if learnActive {
+            children.append(UIAction(title: "Biliyorum", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
+                self?.onMenuAction?(.known)
+            })
+        }
+        let menu = UIMenu(title: "", options: .displayInline, children: children)
         builder.insertChild(menu, atStartOfMenu: .standardEdit)
     }
 }
@@ -93,6 +104,14 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     /// Başka cihazda daha yeni bir konum varsa (senkron sessizce üzerine yazmaz, sorar)
     @Published var remoteOffer: LibraryStore.RemoteProgressOffer?
+
+    // Dil öğrenme, kitap kartları, hız okuma (yükleyici bağlar)
+    var knownWords: KnownWordStore?
+    var bookCards: BookCardStore?
+    @Published var glossTap: GlossTap?
+    @Published var cardsOpen = false
+    @Published var cardsFocus: UUID?
+    @Published var rsvpOpen = false
 
     // Sözlük, dipnot, arama
     @Published var dictionaryTerm: DictionaryTerm?
@@ -138,6 +157,9 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     private var restored = false
     private var scrollFraction: Double
     private var bag = Set<AnyCancellable>()
+    private var snippetTask: Task<Void, Never>?
+    private var autoGlossTask: Task<Void, Never>?
+    private var langCache: String?
 
     init(book: Book, package: EPUBPackage, settings: ReaderSettings, library: LibraryStore, highlights: HighlightStore, bookmarks: BookmarkStore, tracker: ReadingTracker) {
         self.bookmarks = bookmarks
@@ -166,6 +188,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsLinkPreview = false
         webView.onMenuAction = { [weak self] action in self?.perform(action) }
+        webView.learnActive = settings.learnMode
         webView.onKey = { [weak self] dir in
             self?.tracker.touch()
             self?.webView.evaluateJavaScript("window.__llmTurn(\(dir))", completionHandler: nil)
@@ -303,7 +326,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
         let ucc = webView.configuration.userContentController
         ucc.removeAllUserScripts()
-        let source = Self.baseScript + "\nwindow.__llmSetStyle(\(jsString(settings.css))); \(modeJS)"
+        let source = Self.baseScript + "\n" + Self.learnScript + "\nwindow.__llmSetStyle(\(jsString(settings.css))); \(modeJS)"
         ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.loadFileURL(package.spine[idx].url, allowingReadAccessTo: Paths.base)
         saveProgress()
@@ -347,6 +370,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     func previousChapter() { if chapterIndex > 0 { loadChapter(chapterIndex - 1) } }
 
     private func saveProgress() {
+        scheduleSnippet()
         var b = book
         b.position = chapterIndex
         b.scrollFraction = scrollFraction
@@ -373,6 +397,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     func applyStyle() {
+        webView.learnActive = settings.learnMode
         applyBackground()
         webView.evaluateJavaScript("window.__llmSetStyle(\(jsString(settings.css))); \(modeJS)", completionHandler: nil)
         applyReadingAids()
@@ -428,6 +453,11 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
             guard restored, let f = body["f"] as? Double else { return }
             scrollFraction = f
             saveProgress()
+            maybeAutoGloss()
+        case "glossTap":
+            if let w = body["word"] as? String, !w.isEmpty {
+                glossTap = GlossTap(word: w, gloss: body["gloss"] as? String ?? "", paragraph: body["paragraph"] as? String ?? "")
+            }
         case "selection":
             hasSelection = body["has"] as? Bool ?? false
             tracker.touch()
@@ -476,6 +506,14 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                 await handleRange()
                 return
             }
+            if action == .known {
+                await markSelectionKnown()
+                return
+            }
+            if action == .card {
+                await makeCardFromSelection()
+                return
+            }
             guard let sel = await currentSelection() else { return }
             runAI(action, sel)
         }
@@ -493,7 +531,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                     maxTokens: 2048,
                     cacheKey: ResponseCache.key("explain", settings.config(.fast).cacheID, sel.text, sel.paragraph),
                     vocab: VocabDraft.make(word: sel.text, paragraph: sel.paragraph, book: book)))
-            case .highlight, .note, .range:
+            case .highlight, .note, .range, .known, .card:
                 break
             case .dictionary:
                 lookUp(sel)
@@ -582,23 +620,31 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         }
     }
 
-    func glossVisible() {
+    func glossVisible(silent: Bool = false) {
         guard !isGlossing else { return }
         isGlossing = true
         let config = settings.config(.fast)
         let level = settings.glossLevel
+        let learn = settings.learnMode
+        let cefr: String? = learn ? settings.learnLevel : nil
         Task {
             defer { isGlossing = false }
             guard let json = try? await webView.evaluateJavaScript("window.__llmVisibleParagraphs(true)") as? String,
                   let data = json.data(using: .utf8),
                   let paras = try? JSONDecoder().decode([Para].self, from: data), !paras.isEmpty else {
-                alertMessage = "Ekranda ipucu eklenecek yeni paragraf yok."
+                if !silent { alertMessage = "Ekranda ipucu eklenecek yeni paragraf yok." }
                 return
+            }
+            let lang = bookLang(sample: paras[0].text)
+            let knownList: [String] = learn ? Array((knownWords?.items.filter { $0.lang == lang }.map(\.word) ?? []).suffix(150)) : []
+            func gkey(_ text: String) -> String {
+                cefr == nil ? ResponseCache.key("gloss", config.cacheID, level.rawValue, text)
+                            : ResponseCache.key("gloss", config.cacheID, level.rawValue, cefr ?? "", text)
             }
             var found: [(id: Int, pairs: [[String]])] = []
             var todo: [Para] = []
             for p in paras {
-                if let cached = ResponseCache.shared.get(ResponseCache.key("gloss", config.cacheID, level.rawValue, p.text)),
+                if let cached = ResponseCache.shared.get(gkey(p.text)),
                    let d = cached.data(using: .utf8), let pairs = try? JSONSerialization.jsonObject(with: d) as? [[String]] {
                     found.append((p.id, pairs))
                 } else { todo.append(p) }
@@ -619,7 +665,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                     group.addTask {
                         do {
                             let out = try await LLMClient.complete(config, system: Prompts.assistantSystem,
-                                                                   user: Prompts.glossBatch(items, perParagraph: level.perParagraph),
+                                                                   user: Prompts.glossBatch(items, perParagraph: level.perParagraph, level: cefr, known: knownList),
                                                                    maxTokens: 2048)
                             return (Prompts.parseGloss(out), nil)
                         } catch { return ([], error.localizedDescription) }
@@ -631,10 +677,13 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                         found.append(r)
                         if let src = todo.first(where: { $0.id == r.id }),
                            let d = try? JSONSerialization.data(withJSONObject: r.pairs), let s = String(data: d, encoding: .utf8) {
-                            ResponseCache.shared.set(ResponseCache.key("gloss", config.cacheID, level.rawValue, src.text), s)
+                            ResponseCache.shared.set(gkey(src.text), s)
                         }
                     }
                 }
+            }
+            if learn, let kw = knownWords {
+                found = found.map { f in (id: f.id, pairs: f.pairs.filter { pr in !(pr.first.map { kw.isKnown(lang, $0) } ?? false) }) }
             }
             if !found.isEmpty {
                 let payload = found.map { [$0.id, $0.pairs] as [Any] }
@@ -643,7 +692,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                     webView.evaluateJavaScript("window.__llmSetGlossHidden(false); window.__llmApplyGlossBatch(\(js))", completionHandler: nil)
                 }
             }
-            if let firstError { alertMessage = firstError }
+            if let firstError, !silent { alertMessage = firstError }
         }
     }
 
@@ -879,8 +928,15 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                 return
             }
             let name = package.toc.first(where: { $0.spineIndex == chapterIndex })?.title ?? "Bölüm \(chapterIndex + 1)"
+            let learn = settings.learnMode
+            let lang = bookLang(sample: text)
+            let kw = knownWords
             hardWords = HardWordsModel(title: "Zor kelimeler: \(name)", text: text, book: book,
-                                       config: settings.config(.smart), scopeKey: "ch\(chapterIndex)")
+                                       config: settings.config(.smart),
+                                       scopeKey: "ch\(chapterIndex)" + (learn ? ":\(settings.learnLevel)" : ""),
+                                       level: learn ? settings.learnLevel : nil,
+                                       isKnown: kw.map { k in { w in k.isKnown(lang, w) } },
+                                       markKnown: kw.map { k in { w in k.mark(lang, [w]) } })
         }
     }
 
@@ -2096,6 +2152,210 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         var s = window.getSelection();
         window.webkit.messageHandlers.llm.postMessage({ type: 'selection', has: !!s && s.toString().trim().length > 0 });
       });
+    })();
+    """#
+}
+
+// MARK: - Yeni özellikler: konum çakışması, hız okuma, dil öğrenme, kitap kartları
+
+/// Kelime ipucuna dokununca gösterilen bilgi.
+struct GlossTap: Identifiable {
+    let id = UUID()
+    var word: String
+    var gloss: String
+    var paragraph: String
+}
+
+/// Konum çakışması ekranında gösterilen bir okuma konumu.
+struct PosInfo {
+    var whereText: String
+    var progress: Double
+    var when: Date?
+    var snippet: String?
+    var device: String?
+}
+
+enum ConflictChoice { case stay, jump, jumpAndBookmark }
+
+extension EPUBReaderModel {
+    // MARK: Konum çakışması
+
+    /// Konumdaki kısa metni (çakışma ekranı için) birkaç saniyede bir günceller.
+    func scheduleSnippet() {
+        guard snippetTask == nil else { return }
+        snippetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self else { return }
+            self.snippetTask = nil
+            if let t = try? await self.webView.evaluateJavaScript("window.__llmSnippet()") as? String, !t.isEmpty {
+                self.library.setSnippet(self.book.id, t)
+                if let updated = self.library.book(self.book.id) { self.book.snippet = updated.snippet }
+            }
+        }
+    }
+
+    private func chapterLabel(_ i: Int) -> String { chapterTitle(max(0, min(i, package.spine.count - 1))) }
+
+    var localPos: PosInfo {
+        PosInfo(whereText: chapterLabel(book.position), progress: book.progress, when: book.progressUpdatedAt, snippet: book.snippet, device: nil)
+    }
+
+    var remotePos: PosInfo? {
+        remoteOffer.map { PosInfo(whereText: chapterLabel($0.position), progress: $0.progress, when: $0.updatedAt, snippet: $0.snippet, device: $0.device) }
+    }
+
+    func resolveConflict(_ c: ConflictChoice) {
+        switch c {
+        case .stay:
+            keepLocalPosition()
+        case .jump:
+            acceptRemote()
+        case .jumpAndBookmark:
+            bookmarks.add(Bookmark(bookID: book.id, bookTitle: book.title, snippet: book.snippet ?? "", chapter: chapterIndex,
+                                   fraction: scrollFraction, page: nil, location: "↩ " + chapterLabel(chapterIndex)))
+            acceptRemote()
+        }
+    }
+
+    // MARK: Hız okuma (RSVP)
+
+    /// Bölüm metni kelime kelime + okuma konumuna denk gelen başlangıç sırası.
+    func rsvpWords() async -> (words: [String], start: Int) {
+        let text = (try? await webView.evaluateJavaScript("window.__llmChapterText()") as? String) ?? ""
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let start = min(max(0, Int(scrollFraction * Double(words.count))), max(0, words.count - 1))
+        return (words, start)
+    }
+
+    /// Hız okuma bölüm sonuna gelince sonraki bölüme geçer; kitap bittiyse nil.
+    func rsvpNextChapter() async -> [String]? {
+        guard chapterIndex < package.spine.count - 1 else { return nil }
+        speechLoading = true
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            loadWaiters.append(c)
+            loadChapter(chapterIndex + 1)
+        }
+        speechLoading = false
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        return await rsvpWords().words
+    }
+
+    func rsvpProgress(_ f: Double) {
+        scrollFraction = min(max(f, 0), 1)
+        saveProgress()
+    }
+
+    func openRsvp() {
+        speech.stopIfActive()
+        rsvpOpen = true
+    }
+
+    func closeRsvp(_ f: Double) {
+        rsvpOpen = false
+        let c = min(max(f, 0), 1)
+        webView.evaluateJavaScript("window.__llmGoFraction(\(c))", completionHandler: nil)
+        rsvpProgress(c)
+    }
+
+    // MARK: Dil öğrenme
+
+    /// Kitabın dili (ilk metin örneğinden tespit edilir; emin olunamazsa İngilizce).
+    func bookLang(sample: String) -> String {
+        if let l = langCache { return l }
+        let l = (LanguageDetect.detect(String(sample.prefix(3000))) ?? .en).rawValue
+        langCache = l
+        return l
+    }
+
+    /// Dil öğrenme modunda, kaydırma durunca ekrandaki yeni paragraflara kendiliğinden ipucu ekler.
+    func maybeAutoGloss() {
+        guard settings.learnMode, settings.learnAuto else { return }
+        autoGlossTask?.cancel()
+        autoGlossTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled, !self.isGlossing else { return }
+            self.glossVisible(silent: true)
+        }
+    }
+
+    private func unGloss(_ words: [String]) {
+        let norm = words.map { KnownWordStore.normalize($0) }
+        if let d = try? JSONSerialization.data(withJSONObject: norm), let js = String(data: d, encoding: .utf8) {
+            webView.evaluateJavaScript("window.__llmUnGloss(\(js))", completionHandler: nil)
+        }
+    }
+
+    /// Seçili kelimeleri "biliyorum" olarak işaretler ve sayfadaki ipuçlarını kaldırır.
+    func markSelectionKnown() async {
+        guard let sel = await currentSelection() else { return }
+        let words = sel.text.split(whereSeparator: { !($0.isLetter || $0 == "'" || $0 == "’" || $0 == "-") }).map(String.init)
+        guard !words.isEmpty, words.count <= 6 else { toast = "Bir kelime ya da kısa bir ifade seç"; return }
+        let n = knownWords?.mark(bookLang(sample: sel.paragraph), words) ?? 0
+        unGloss(words)
+        webView.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil)
+        toast = n > 0 ? "\(n) kelime bilinenlere eklendi" : "Zaten biliniyor"
+    }
+
+    func knowGlossWord(_ t: GlossTap) {
+        knownWords?.mark(bookLang(sample: t.paragraph.isEmpty ? t.word : t.paragraph), [t.word])
+        unGloss([t.word])
+        glossTap = nil
+        toast = "“\(t.word)” bilinenlere eklendi"
+    }
+
+    // MARK: Kitap kartları
+
+    /// Okunan kısımdan tüm kartları çıkarır/günceller; kullanıcıya gösterilecek sonucu döner.
+    func updateBookCards() async -> String {
+        guard let store = bookCards else { return "Kart deposu hazır değil." }
+        do {
+            let ctx = await buildChatContext(budget: 250_000)
+            let r = try await BookCardService.updateAll(store: store, settings: settings, book: book, context: ctx, chapter: chapterIndex)
+            return r.added + r.updated == 0 ? "Yeni kart çıkmadı." : "\(r.added) kart eklendi, \(r.updated) kart güncellendi."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Seçili terim için kart oluşturur/günceller ve kart panelinde açar.
+    func makeCardFromSelection() async {
+        guard let store = bookCards, let sel = await currentSelection() else { return }
+        let term = String(sel.text.prefix(60))
+        toast = "“\(term)” için kart hazırlanıyor…"
+        do {
+            let ctx = await buildChatContext(budget: 250_000)
+            let card = try await BookCardService.forTerm(store: store, settings: settings, book: book, term: term, context: ctx, chapter: chapterIndex)
+            cardsFocus = card.id
+            cardsOpen = true
+            webView.evaluateJavaScript("window.getSelection().removeAllRanges()", completionHandler: nil)
+            toast = "Kart kaydedildi: \(card.name)"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    /// BASE_SCRIPT'e ek: dil öğrenme (ipucu kaldırma, ipucuna dokunma).
+    static let learnScript = #"""
+    (function () {
+      if (window.__llmLearn) return;
+      window.__llmLearn = true;
+      function post(m) { window.webkit.messageHandlers.llm.postMessage(m); }
+      window.__llmUnGloss = function (words) {
+        var set = {};
+        words.forEach(function (w) { set[String(w).toLowerCase()] = 1; });
+        document.querySelectorAll('ruby.llm-ruby').forEach(function (r) {
+          var t = r.firstChild ? r.firstChild.textContent : '';
+          if (set[t.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')]) r.parentNode.replaceChild(document.createTextNode(t), r);
+        });
+        if (document.body) document.body.normalize();
+      };
+      document.addEventListener('click', function (e) {
+        var rb = e.target && e.target.closest && e.target.closest('ruby.llm-ruby');
+        if (!rb) return;
+        var blk = rb.closest('p,li,blockquote,dd,div');
+        var para = blk ? (blk.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 600) : '';
+        post({ type: 'glossTap', word: rb.firstChild ? rb.firstChild.textContent : '', gloss: (rb.querySelector('rt') || {}).textContent || '', paragraph: para });
+      }, true);
     })();
     """#
 }

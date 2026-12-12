@@ -31,6 +31,12 @@ struct Book: Identifiable, Codable, Hashable {
     var tagsUpdatedAt: Date?
     /// Kitap bulutta var ama bu cihaza henüz indirilmedi
     var remoteOnly: Bool?
+    /// Seri adı ve serideki sırası; koleksiyonlar etiketlerden ayrı, elle düzenlenen raflardır.
+    var series: String?
+    var seriesIndex: Double?
+    var collections: [String]?
+    /// Kaldığın konumdaki kısa metin (≤120 karakter): cihazlar arası konum çakışmasında gösterilir.
+    var snippet: String?
 }
 
 extension Book {
@@ -80,7 +86,8 @@ extension Book {
     /// Senkron için kitaplık kaydı.
     var syncEntry: LibraryEntry {
         LibraryEntry(id: id, title: title, author: author, kind: kind.rawValue, addedAt: addedAt,
-                     updatedAt: tagsUpdatedAt ?? addedAt, tags: tags, chapterWords: chapterWords, pagesTotal: pagesTotal)
+                     updatedAt: tagsUpdatedAt ?? addedAt, tags: tags, chapterWords: chapterWords, pagesTotal: pagesTotal,
+                     series: series, seriesIndex: seriesIndex, collections: collections)
     }
 
     var isFinished: Bool { progress >= 0.995 }
