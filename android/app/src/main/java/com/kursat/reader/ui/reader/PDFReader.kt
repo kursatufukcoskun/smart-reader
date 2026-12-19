@@ -37,6 +37,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
@@ -693,6 +695,20 @@ class PDFReaderModel(
         return raw to paragraph.take(3500)
     }
 
+    fun analyzeVision(mode: String, custom: String, pngBase64: String) {
+        val smart = settings.current.config(LLMTier.smart)
+        ai.start(
+            AIRequest(
+                title = if (mode == "formula") "Formül çözümü" else "Diyagram analizi",
+                system = Prompts.technicalSystem,
+                user = Prompts.visionAnalyze(mode, _book.value.title, custom),
+                config = smart,
+                maxTokens = 2048,
+                imageBase64 = pngBase64
+            )
+        )
+    }
+
     fun perform(action: SelectionAction) {
         scope.launch {
             if (action == SelectionAction.highlight || action == SelectionAction.note) {
@@ -727,6 +743,19 @@ class PDFReaderModel(
                             config = smart,
                             maxTokens = 2048,
                             cacheKey = ResponseCache.key("critique", smart.cacheID, text, paragraph)
+                        )
+                    )
+                }
+                SelectionAction.trace -> {
+                    val smart = settings.current.config(LLMTier.smart)
+                    ai.start(
+                        AIRequest(
+                            title = "Örnekle izle",
+                            system = Prompts.technicalSystem,
+                            user = Prompts.trace(text, paragraph, b.title),
+                            config = smart,
+                            maxTokens = 2048,
+                            cacheKey = ResponseCache.key("trace2", smart.cacheID, text, paragraph)
                         )
                     )
                 }
@@ -1697,12 +1726,23 @@ fun PDFReaderView(
         allBookmarks.any { it.bookID.equals(book.id, ignoreCase = true) && it.isNote != true && it.page == pageIndex }
     }
 
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    var rootOffset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var cropMode by remember { mutableStateOf(false) }
+    var capturedVision by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
+    var pinnedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var columnMode by remember { mutableStateOf(false) }
+    var splitRefOpen by remember { mutableStateOf(false) }
+
     com.kursat.reader.ui.shared.KeepScreenAwake(settings, model.speech)
     ReaderChromeBox(settings = settings) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(settingsState.theme.color)
+                .onGloballyPositioned { coords ->
+                    rootOffset = coords.positionInRoot()
+                }
         ) {
             if (isPaged) {
                 HorizontalPager(
@@ -1882,6 +1922,10 @@ fun PDFReaderView(
                                 onDismissRequest = { showAiMenu = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Şekil / formül kırp (Vision)") },
+                                    onClick = { showAiMenu = false; chrome = false; cropMode = true }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Şimdiye kadar ne oldu?") },
                                     onClick = { showAiMenu = false; model.askBook(com.kursat.reader.ai.Prompts.recap) }
                                 )
@@ -1958,6 +2002,14 @@ fun PDFReaderView(
                                     text = { Text("Sesli oku" + if (speechStateTop != com.kursat.reader.speech.SpeechController.State.idle) "  ✓" else "") },
                                     onClick = { showOverflow = false; model.speech.toggle() }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Akademik 2 sütun modu" + if (columnMode) "  ✓" else "") },
+                                    onClick = { showOverflow = false; chrome = false; columnMode = !columnMode }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Referans bölmesi (bölünmüş)" + if (splitRefOpen) "  ✓" else "") },
+                                    onClick = { showOverflow = false; splitRefOpen = !splitRefOpen }
+                                )
                                 DropdownMenuItem(text = { Text("Sayfayı çevir") }, onClick = { showOverflow = false; model.translateCurrentPage() })
                                 DropdownMenuItem(text = { Text("Görünüm") }, onClick = { showOverflow = false; showTheme = true })
                             }
@@ -2002,7 +2054,8 @@ fun PDFReaderView(
                     onNote = { model.perform(SelectionAction.note) },
                     onGrammar = { model.perform(SelectionAction.grammar) },
                     onCard = { model.perform(SelectionAction.card) },
-                    onKnown = if (settingsStateForPen.learnMode) { { model.perform(SelectionAction.known) } } else null
+                    onKnown = if (settingsStateForPen.learnMode) { { model.perform(SelectionAction.known) } } else null,
+                    onTrace = { model.perform(SelectionAction.trace) }
                 )
             }
 
@@ -2181,12 +2234,82 @@ fun PDFReaderView(
                 }
             }
 
+            if (cropMode) {
+                com.kursat.reader.ui.shared.VisionCropOverlay(
+                    rootView = rootView,
+                    rootOffset = rootOffset,
+                    onCancel = { cropMode = false },
+                    onCaptured = { bmp, b64 ->
+                        cropMode = false
+                        capturedVision = bmp to b64
+                    }
+                )
+            }
+            pinnedBitmap?.let { bmp ->
+                com.kursat.reader.ui.shared.PinnedBitmapCard(
+                    bitmap = bmp,
+                    onDismiss = { pinnedBitmap = null }
+                )
+            }
+            if (columnMode) {
+                PDFAcademicColumnOverlay(
+                    model = model,
+                    pageIndex = pageIndex,
+                    theme = settingsState.theme,
+                    onGoPage = { goToPage(it) },
+                    onClose = { columnMode = false }
+                )
+            }
+            if (splitRefOpen) {
+                androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val wide = maxWidth >= 700.dp
+                    if (wide) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                            PDFSplitReferencePane(
+                                model = model,
+                                initialPage = pageIndex,
+                                theme = settingsState.theme,
+                                onClose = { splitRefOpen = false },
+                                modifier = Modifier.weight(0.85f).fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                            PDFSplitReferencePane(
+                                model = model,
+                                initialPage = pageIndex,
+                                theme = settingsState.theme,
+                                onClose = { splitRefOpen = false },
+                                modifier = Modifier.fillMaxWidth().weight(0.95f)
+                            )
+                        }
+                    }
+                }
+            }
+
             ToastHost(
                 message = toast,
                 onDismiss = { model.showToast(null) },
                 modifier = Modifier.align(Alignment.TopCenter)
             )
         }
+    }
+
+    capturedVision?.let { (bmp, b64) ->
+        com.kursat.reader.ui.shared.VisionActionDialog(
+            bitmap = bmp,
+            onPin = {
+                pinnedBitmap = bmp
+                capturedVision = null
+            },
+            onAnalyze = { mode, custom ->
+                capturedVision = null
+                model.analyzeVision(mode, custom, b64)
+            },
+            onDismiss = { capturedVision = null }
+        )
     }
 
     com.kursat.reader.ui.shared.RelationMapDialog(model.relationMap, onRegenerate = { model.showRelationMap() })
@@ -2224,6 +2347,7 @@ fun PDFReaderView(
             page = pageIndex,
             onUpdate = { model.updateBookCards() },
             focusId = cardsFocus,
+            onJump = { _, pg -> if (pg != null) goToPage(pg) },
             onDismiss = { showCards = false; model.cardsOpen.value = false; model.cardsFocus.value = null }
         )
     }
@@ -2782,9 +2906,9 @@ private fun findNearestWordAt(words: List<PDFWordBox>, nx: Float, ny: Float): In
 /** iOS PDFThemeModifier birebir karşılığı (Açık, Sepya, Koyu, Siyah, E-ink). */
 private fun pdfColorFilterForTheme(theme: ReaderTheme): ColorFilter? {
     return when (theme) {
-        ReaderTheme.light, ReaderTheme.sepia -> null
-        ReaderTheme.dark, ReaderTheme.black -> {
-            // Renk ters çevirme (Beyaz kağıt -> Siyah/Koyu arka plan, siyah yazı -> açık yazı)
+        ReaderTheme.light, ReaderTheme.cream, ReaderTheme.sepia -> null
+        ReaderTheme.dark, ReaderTheme.black, ReaderTheme.slate, ReaderTheme.forest -> {
+            // Renk ters çevirme (Beyaz kağıt -> Koyu arka plan, siyah yazı -> açık yazı)
             val invertMatrix = ColorMatrix(
                 floatArrayOf(
                     -1f, 0f, 0f, 0f, 255f,
@@ -2806,11 +2930,20 @@ private fun Modifier.pdfThemeOverlay(theme: ReaderTheme): Modifier = this.drawWi
     drawContent()
     when (theme) {
         ReaderTheme.light -> {}
+        ReaderTheme.cream -> {
+            drawRect(color = Color(0xFFFBF8F1), blendMode = BlendMode.Multiply)
+        }
         ReaderTheme.sepia -> {
             drawRect(
                 color = Color(0xFFF4ECD8),
                 blendMode = BlendMode.Multiply
             )
+        }
+        ReaderTheme.slate -> {
+            drawRect(color = Color(0xFF25282E), blendMode = BlendMode.Lighten)
+        }
+        ReaderTheme.forest -> {
+            drawRect(color = Color(0xFF1A2420), blendMode = BlendMode.Lighten)
         }
         ReaderTheme.dark -> {
             drawRect(

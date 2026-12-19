@@ -10,6 +10,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -217,10 +224,16 @@ fun EPUBReaderView(
     val isGlossing by model.isGlossing.collectAsState()
     val openChat by model.openChat.collectAsState()
     val rsvpOpen by model.extras.rsvpOpen.collectAsState()
+    val pacerOpen by model.pacerOpen.collectAsState()
+    val pacerRunning by model.pacerRunning.collectAsState()
+    val pacerWpm by model.pacerWpm.collectAsState()
+    val pacerFromTracker by model.pacerFromTracker.collectAsState()
     val glossTap by model.extras.glossTap.collectAsState()
+    val pendingCodeConvert by model.pendingCodeConvert.collectAsState()
     val cardsOpen by model.extras.cardsOpen.collectAsState()
     val cardsFocus by model.extras.cardsFocus.collectAsState()
     val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var showCards by remember { mutableStateOf(false) }
     var conflictFor by remember { mutableStateOf<String?>(null) }
     var showConflict by remember { mutableStateOf(false) }
@@ -239,6 +252,14 @@ fun EPUBReaderView(
     var showSearch by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var showWrapUp by remember { mutableStateOf(false) }
+    var showJournal by remember { mutableStateOf(false) }
+    var splitRefOpen by remember { mutableStateOf(false) }
+    var splitRefChapter by remember { mutableIntStateOf(chapterIndex) }
+    var splitRefText by remember { mutableStateOf("") }
+    var splitRefMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(splitRefOpen, splitRefChapter) {
+        if (splitRefOpen) splitRefText = model.chapterPlainText(splitRefChapter)
+    }
     DisposableEffect(model) {
         val inner = model.search.open
         model.search.open = { hit -> showSearch = false; inner(hit) }
@@ -314,6 +335,13 @@ fun EPUBReaderView(
                         }
                     },
                     actions = {
+                        com.kursat.reader.ui.shared.FocusMenuButton(
+                            focus = appCtx.focus,
+                            tint = settingsState.theme.textColor,
+                            bookID = book.id,
+                            chapterIndex = chapterIndex,
+                            chapterEstimate = if (book.chapterWords != null) DurationText.text(tracker.secondsToRead(model.chapterWordsLeft)) else null
+                        )
                         IconButton(onClick = { showTOC = true }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.FormatListBulleted,
@@ -321,7 +349,10 @@ fun EPUBReaderView(
                                 tint = settingsState.theme.textColor
                             )
                         }
-                        IconButton(onClick = { model.toggleBookmark() }) {
+                        IconButton(onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            model.toggleBookmark()
+                        }) {
                             Icon(
                                 if (isBookmarkedHere) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 contentDescription = "Yer imi",
@@ -399,6 +430,14 @@ fun EPUBReaderView(
                             DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
                                 DropdownMenuItem(text = { Text("Kitapta ara") }, onClick = { showOverflow = false; showSearch = true })
                                 DropdownMenuItem(
+                                    text = { Text("Referans bölmesi (bölünmüş)" + if (splitRefOpen) "  ✓" else "") },
+                                    onClick = {
+                                        showOverflow = false
+                                        if (!splitRefOpen) splitRefChapter = chapterIndex
+                                        splitRefOpen = !splitRefOpen
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Kalem modu" + if (penMode) "  ✓" else "") },
                                     onClick = { showOverflow = false; model.togglePenMode() }
                                 )
@@ -407,6 +446,10 @@ fun EPUBReaderView(
                                     onClick = { showOverflow = false; model.toggleSpeech() }
                                 )
                                 DropdownMenuItem(text = { Text("Hız okuma") }, onClick = { showOverflow = false; model.extras.openRsvp() })
+                                DropdownMenuItem(
+                                    text = { Text(if (pacerOpen) "Akıllı pacerı kapat" else "Akıllı pacer (otomatik akış)") },
+                                    onClick = { showOverflow = false; model.openPacer() }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Dil öğrenme modu" + if (settingsState.learnMode) "  ✓" else "") },
                                     onClick = { showOverflow = false; settings.update { it.copy(learnMode = !it.learnMode) } }
@@ -487,11 +530,14 @@ fun EPUBReaderView(
                         )
                     }
                     Text(
-                        text = barText,
+                        text = if (settingsState.hideProgress) model.chapterTitle(chapterIndex) else barText,
                         style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (settingsState.hideProgress) FontFamily.Default else FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = settingsState.theme.textColor.copy(alpha = 0.7f),
                         modifier = Modifier
+                            .weight(1f, fill = false)
                             .clickable {
                                 barMode = (barMode + 1) % 3
                                 tracker.touch()
@@ -511,7 +557,148 @@ fun EPUBReaderView(
                 }
             }
 
+            // Sakin modda ince alt ilerleme çizgisi
+            val focusState by appCtx.focus.state.collectAsState()
+            if (focusState.isRunning && !chrome) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = settingsState.theme.textColor.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 12.dp)
+                        .clickable { chrome = true }
+                ) {
+                    Text(
+                        text = focusState.clock,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = settingsState.theme.textColor.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if ((settingsState.hideProgress || focusState.phase == com.kursat.reader.model.FocusPhase.focus) && !chrome) {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { book.progress.toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = settingsState.theme.textColor.copy(alpha = 0.25f),
+                    trackColor = settingsState.theme.textColor.copy(alpha = 0.06f),
+                    drawStopIndicator = {}
+                )
+            }
+
+            // Akıllı Pacer çubuğu
+            AnimatedVisibility(
+                visible = pacerOpen,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (chrome) 68.dp else 20.dp)
+            ) {
+                Surface(shape = RoundedCornerShape(50), tonalElevation = 6.dp, shadowElevation = 8.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        IconButton(onClick = { model.togglePacerPlay() }) {
+                            Icon(
+                                if (pacerRunning) androidx.compose.material.icons.Icons.Default.Pause else androidx.compose.material.icons.Icons.Default.PlayArrow,
+                                contentDescription = if (pacerRunning) "Duraklat" else "Devam et"
+                            )
+                        }
+                        IconButton(onClick = { model.adjustPacerWpm(-20) }) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Remove, contentDescription = "Yavaşlat")
+                        }
+                        Text(
+                            text = "$pacerWpm WPM${if (pacerFromTracker) " · hızın" else ""}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        IconButton(onClick = { model.adjustPacerWpm(20) }) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Add, contentDescription = "Hızlandır")
+                        }
+                        IconButton(onClick = { model.closePacer() }) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Close, contentDescription = "Kapat")
+                        }
+                    }
+                }
+            }
+
             // Seslendirme oynatıcısı
+            if (splitRefOpen) {
+                androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val wide = maxWidth >= 700.dp
+                    val refPane: @Composable (Modifier) -> Unit = { mod ->
+                        Surface(color = settingsState.theme.color, tonalElevation = 3.dp, modifier = mod) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Surface(color = settingsState.theme.textColor.copy(alpha = 0.08f), modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Referans · ${model.chapterTitle(splitRefChapter)}",
+                                                color = settingsState.theme.textColor,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.clickable { splitRefMenu = true }.padding(6.dp)
+                                            )
+                                            DropdownMenu(expanded = splitRefMenu, onDismissRequest = { splitRefMenu = false }) {
+                                                for (i in model.pkg.spine.indices) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(model.chapterTitle(i), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                        onClick = { splitRefChapter = i; splitRefMenu = false }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        IconButton(enabled = splitRefChapter > 0, onClick = { splitRefChapter -= 1 }) {
+                                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Önceki", tint = settingsState.theme.textColor)
+                                        }
+                                        IconButton(enabled = splitRefChapter < model.pkg.spine.size - 1, onClick = { splitRefChapter += 1 }) {
+                                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Sonraki", tint = settingsState.theme.textColor)
+                                        }
+                                        IconButton(onClick = { splitRefOpen = false }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Kapat", tint = settingsState.theme.textColor)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    Text(
+                                        text = splitRefText.ifEmpty { "Yükleniyor…" },
+                                        color = settingsState.theme.textColor,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (wide) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Spacer(modifier = Modifier.weight(1f))
+                            refPane(Modifier.weight(0.85f).fillMaxSize())
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Spacer(modifier = Modifier.weight(1f))
+                            refPane(Modifier.fillMaxWidth().weight(0.95f))
+                        }
+                    }
+                }
+            }
             val speechState by model.speech.state.collectAsState()
             AnimatedVisibility(
                 visible = speechState != com.kursat.reader.speech.SpeechController.State.idle,
@@ -544,7 +731,8 @@ fun EPUBReaderView(
                     onNote = { model.perform(SelectionAction.note) },
                     onGrammar = { model.perform(SelectionAction.grammar) },
                     onCard = { model.perform(SelectionAction.card) },
-                    onKnown = if (settingsState.learnMode) { { model.perform(SelectionAction.known) } } else null
+                    onKnown = if (settingsState.learnMode) { { model.perform(SelectionAction.known) } } else null,
+                    onTrace = { model.perform(SelectionAction.trace) }
                 )
             }
 
@@ -635,7 +823,7 @@ fun EPUBReaderView(
                 }
             }
 
-            // Bölüm sonu "Bölümü pekiştir" önerisi
+            // Bölüm sonu "Bölüm notu" ve "Bölümü pekiştir" önerisi
             AnimatedVisibility(
                 visible = model.atChapterEnd && !hasSelection,
                 enter = slideInVertically { it } + fadeIn(),
@@ -644,21 +832,38 @@ fun EPUBReaderView(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = if (chrome) 68.dp else 24.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    tonalElevation = 6.dp,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.clickable {
-                        if (model.isBookEnd) showWrapUp = true else model.prepareStudy()
-                    }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.clickable { showJournal = true }
                     ) {
-                        Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (model.isBookEnd) "Kitabı bitirdin: karneni gör" else "Bölümü pekiştir", fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Bölüm notu", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.clickable {
+                            if (model.isBookEnd) showWrapUp = true else model.prepareStudy()
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (model.isBookEnd) "Kitabı bitirdin: karneni gör" else "Bölümü pekiştir", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -695,6 +900,24 @@ fun EPUBReaderView(
             onDismiss = { model.extras.dismissGlossTap() }
         )
     }
+    pendingCodeConvert?.let { req ->
+        AlertDialog(
+            onDismissRequest = { model.dismissCodeConvert() },
+            title = { Text("Kodu hangi dile dönüştürelim?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Python / PyTorch", "Rust", "C++ (Modern C++20)", "Go", "TypeScript").forEach { lang ->
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { model.convertCodeBlock(req.code, req.context, lang) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(lang) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { model.dismissCodeConvert() }) { Text("Vazgeç") } }
+        )
+    }
     if (showCards) {
         BookCardsSheet(
             bookID = book.id,
@@ -702,6 +925,7 @@ fun EPUBReaderView(
             chapter = chapterIndex,
             onUpdate = { model.extras.updateBookCards() },
             focusId = cardsFocus,
+            onJump = { ch, _ -> if (ch != null) model.jumpToChapter(ch) },
             onDismiss = { showCards = false; model.extras.cardsOpen.value = false; model.extras.cardsFocus.value = null }
         )
     }
@@ -744,6 +968,19 @@ fun EPUBReaderView(
     if (showWrapUp) {
         com.kursat.reader.ui.shared.BookWrapUpSheet(book = book, onDismiss = { showWrapUp = false })
     }
+    if (showJournal) {
+        val cw = book.chapterWords
+        val nextEst = if (cw != null && chapterIndex + 1 < cw.size) {
+            DurationText.text(tracker.secondsToRead(cw[chapterIndex + 1].toDouble()))
+        } else null
+        com.kursat.reader.ui.shared.ChapterJournalDialog(
+            bookID = book.id,
+            chapter = chapterIndex,
+            chapterTitle = model.chapterTitle(chapterIndex),
+            nextEstimate = nextEst,
+            onDismiss = { showJournal = false }
+        )
+    }
     if (showSearch) {
         com.kursat.reader.ui.shared.BookSearchSheet(
             model = model.search,
@@ -775,9 +1012,20 @@ fun EPUBReaderView(
                 }
                 when (tocTab) {
                     0 -> {
+                        val densityMap by model.chapterDensity.collectAsState()
+                        LaunchedEffect(showTOC) { model.ensureChapterDensity() }
+                        val cw = book.chapterWords
+                        val firstSpineForIndex = remember(model.pkg.toc) {
+                            val seen = HashSet<Int>()
+                            model.pkg.toc.map { entry -> seen.add(entry.spineIndex) }
+                        }
                         LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 8.dp)) {
-                            items(model.pkg.toc) { entry ->
+                            items(model.pkg.toc.size) { idx ->
+                                val entry = model.pkg.toc[idx]
                                 val active = entry.spineIndex == chapterIndex
+                                val showMeta = entry.fragment == null || firstSpineForIndex[idx]
+                                val words = if (showMeta && cw != null && entry.spineIndex in cw.indices) cw[entry.spineIndex] else 0
+                                val dense = showMeta && (densityMap[entry.spineIndex] ?: 0) >= 4
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -790,13 +1038,33 @@ fun EPUBReaderView(
                                             end = 16.dp,
                                             top = 12.dp,
                                             bottom = 12.dp
-                                        )
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = entry.title,
+                                        modifier = Modifier.weight(1f),
                                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                     )
+                                    if (dense) {
+                                        Text(
+                                            "⚡ Yoğun",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFB45309),
+                                            modifier = Modifier
+                                                .background(Color(0x28F59E0B), RoundedCornerShape(99.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (words > 0) {
+                                        Text(
+                                            "~${DurationText.text(tracker.secondsToRead(words.toDouble()))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }

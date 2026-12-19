@@ -6,8 +6,7 @@ private func plain(_ s: String) -> String {
 }
 
 private func md(_ s: String) -> AttributedString {
-    let o = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: s, options: o)) ?? AttributedString(s)
+    RichMarkdown.inline(s, fontSize: 16)
 }
 
 struct StudyView: View {
@@ -21,7 +20,8 @@ struct StudyView: View {
                 Picker("", selection: $tab) {
                     Text("Özet").tag(0)
                     Text("Quiz").tag(1)
-                    Text("Soru-cevap").tag(2)
+                    Text("Kartlar").tag(2)
+                    Text("Feynman").tag(3)
                 }
                 .pickerStyle(.segmented)
                 .padding(12)
@@ -30,7 +30,8 @@ struct StudyView: View {
                     switch tab {
                     case 0: SummaryTab(data: d, bookID: model.bookID, bookTitle: model.bookTitle, target: model.insightTarget)
                     case 1: QuizTab(questions: d.quiz, bookID: model.bookID, bookTitle: model.bookTitle)
-                    default: QATab(items: d.qa, bookID: model.bookID, bookTitle: model.bookTitle)
+                    case 2: QATab(items: d.qa, bookID: model.bookID, bookTitle: model.bookTitle)
+                    default: FeynmanTab(model: model, data: d)
                     }
                 } else {
                     Spacer()
@@ -378,6 +379,109 @@ private struct QATab: View {
                 }
                 .padding(20)
             }
+        }
+    }
+}
+
+private struct FeynmanTab: View {
+    @ObservedObject var model: ChapterStudyModel
+    let data: StudyData
+    @EnvironmentObject var vocab: VocabStore
+    @State private var selected = 0
+    @State private var answer = ""
+    @State private var grading = false
+    @State private var feedback: String?
+    @State private var error: String?
+    @State private var addedCard = false
+
+    private var prompts: [String] {
+        var list = data.concepts.prefix(4).map { "\(plain($0.term)) kavramını 3 cümlede kendi kelimelerinle açıkla." }
+        list += data.qa.prefix(3).map { plain($0.question) }
+        if list.isEmpty { list = ["Bu bölümün ana mekanizmasını kendi kelimelerinle özetle."] }
+        return list
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Feynman Modu — Kendi Cümlelerinle Anlat").font(.headline)
+                Text("Bir kavram veya soru seç, kitaba bakmadan kendi kelimelerinle açıkla. Yapay zekâ eksik veya yanlış teknik nüansları yakalasın.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(prompts.indices, id: \.self) { i in
+                            Button {
+                                selected = i; feedback = nil; error = nil; addedCard = false
+                            } label: {
+                                Text("Soru \(i + 1)")
+                                    .font(.caption.weight(selected == i ? .semibold : .regular))
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(selected == i ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
+                                    .foregroundStyle(selected == i ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Text(prompts[min(selected, prompts.count - 1)])
+                    .font(.subheadline.weight(.semibold))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                TextEditor(text: $answer)
+                    .frame(minHeight: 110)
+                    .padding(8)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(alignment: .topLeading) {
+                        if answer.isEmpty {
+                            Text("Kendi cümlelerinle açıkla (2-4 cümle)…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 14).padding(.vertical, 16)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                Button {
+                    let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, !grading else { return }
+                    grading = true; error = nil; feedback = nil; addedCard = false
+                    let q = prompts[min(selected, prompts.count - 1)]
+                    Task {
+                        defer { grading = false }
+                        do { feedback = try await model.gradeFeynman(question: q, answer: trimmed) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                } label: {
+                    HStack {
+                        if grading { ProgressView() }
+                        Text(grading ? "Değerlendiriliyor…" : "Açıklamamı değerlendir")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(grading || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+                if let feedback {
+                    VStack(alignment: .leading, spacing: 10) {
+                        RichMarkdownView(text: feedback, fontSize: 16)
+                        Button {
+                            let q = prompts[min(selected, prompts.count - 1)]
+                            _ = vocab.addCard(question: q, answer: feedback, quote: "", bookID: model.bookID, bookTitle: model.bookTitle)
+                            addedCard = true
+                        } label: {
+                            Label(addedCard ? "Tekrar kartına eklendi" : "Eksikleri tekrar kartına ekle", systemImage: addedCard ? "checkmark.circle.fill" : "plus.rectangle.on.rectangle")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(addedCard)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .padding(16)
         }
     }
 }

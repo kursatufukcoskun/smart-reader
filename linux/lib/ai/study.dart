@@ -75,6 +75,14 @@ class ChapterStudyModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Feynman modu: okurun kendi cümleleriyle açıklamasını teknik doğruluk açısından değerlendirir.
+  Future<String> gradeFeynman(String question, String answer) => client.complete(
+        config,
+        system: Prompts.assistantSystem,
+        user: Prompts.feynmanGrade(question, answer, _text),
+        maxTokens: 1500,
+      );
+
   Future<void> load({bool force = false}) async {
     if (isLoading) return;
     if (!force && data != null) return;

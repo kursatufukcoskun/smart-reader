@@ -236,9 +236,11 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
     private func speakUnit(at i: Int) async {
         guard let settings else { return }
         let engine = effectiveEngine(settings)
+        let cleaned = Self.cleanTechText(units[i].text, enabled: settings.ttsTechFilter)
+        if cleaned.isEmpty { return }
         prefetch(from: i, engine: engine)
         do {
-            if needsTranslation(units[i].text, settings) { busy = "Çevriliyor…" }
+            if needsTranslation(cleaned, settings) { busy = "Çevriliyor…" }
             let text: String
             do {
                 text = try await textTask(i, settings).value
@@ -253,7 +255,8 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
                 return
             }
             if Task.isCancelled { return }
-            let translated = text != units[i].text
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            let translated = text != cleaned
             caption = translated ? text : nil
             if translated && settings.ttsShowInPage { source?.showTranslation(units[i].id, text) }
             if engine == .gemini {
@@ -277,16 +280,18 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
             if engine == .gemini {
                 geminiFailed = true
                 notice = "Gemini sesi alınamadı, sistem sesine geçildi: \(error.localizedDescription)"
-                let text = (try? await textTask(i, settings).value) ?? units[i].text
+                let text = (try? await textTask(i, settings).value) ?? cleaned
                 await waitWhilePaused()
                 if Task.isCancelled { return }
-                await speakSystem(text, settings)
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await speakSystem(text, settings)
+                }
             } else {
                 notice = error.localizedDescription
                 // Çeviri başarısızsa orijinal metni oku
                 await waitWhilePaused()
                 if Task.isCancelled { return }
-                await speakSystem(units[i].text, settings)
+                await speakSystem(cleaned, settings)
             }
         }
     }
@@ -312,9 +317,38 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
         return false
     }
 
+    /// Teknik filtre: kod bloklarını atlar; URL ve akademik atıfları temizler.
+    nonisolated static func cleanTechText(_ raw: String, enabled: Bool) -> String {
+        guard enabled else { return raw }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let symbols = CharacterSet(charactersIn: "{};=<>[]_")
+        var sym = 0
+        for u in trimmed.unicodeScalars where symbols.contains(u) { sym += 1 }
+        let lines = trimmed.components(separatedBy: "\n").count
+        let codeLead = trimmed.range(
+            of: #"(?m)^(?:#include|def |fn |func |struct |class |template\s*<|import |public |private |return |for\s*\(|while\s*\()"#,
+            options: .regularExpression) != nil
+        if (Double(sym) / Double(max(1, trimmed.count)) >= 0.13 && sym >= 5) ||
+           (lines >= 2 && codeLead && (trimmed.contains("{") || trimmed.contains(";") || trimmed.contains("("))) {
+            return ""
+        }
+        var out = trimmed
+        for pattern in [
+            #"(?i)(?:https?://|www\.)\S+"#,
+            #"\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\]"#,
+            #"\((?:[A-Z][A-Za-z\-]+(?:\s+(?:et\s+al\.|and\s+[A-Z][A-Za-z\-]+|&\s+[A-Z][A-Za-z\-]+))?,\s*\d{4}[a-z]?(?:;\s*)?)+\)"#,
+        ] {
+            out = out.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        out = out.replacingOccurrences(of: #"\s+([,.;:!?])"#, with: "$1", options: .regularExpression)
+        out = out.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func textTask(_ i: Int, _ s: ReaderSettings) -> Task<String, Error> {
         if let t = textTasks[i] { return t }
-        let text = units[i].text
+        let text = Self.cleanTechText(units[i].text, enabled: s.ttsTechFilter)
         let target = s.ttsLanguage
         let cfg = s.config(.fast)
         let src = sourceLang
@@ -324,6 +358,7 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
     }
 
     nonisolated private static func resolveText(_ text: String, target: TargetLanguage, cfg: LLMConfig, chapterLang: TargetLanguage?) async throws -> String {
+        guard !text.isEmpty else { return "" }
         guard let d = chapterLang ?? TargetLanguage.detect(text), d != target else { return text }
         guard text.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 2 else { return text }
         let key = ResponseCache.key("ttstr", cfg.baseID, target.rawValue, text)
@@ -516,6 +551,7 @@ struct SpeechBar: View {
                     Picker("Ses", selection: Binding(get: { settings.ttsEngine }, set: { settings.ttsEngine = $0; speech.settingsChanged() })) {
                         ForEach(TTSEngine.allCases) { Text($0.title).tag($0) }
                     }
+                    Toggle("Teknik filtre (kod/atıf atla)", isOn: Binding(get: { settings.ttsTechFilter }, set: { settings.ttsTechFilter = $0; speech.settingsChanged() }))
                 } label: {
                     Text(String(format: "%.2g×", settings.ttsRate)).font(.footnote.monospacedDigit())
                 }

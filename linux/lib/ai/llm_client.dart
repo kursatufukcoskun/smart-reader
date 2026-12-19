@@ -121,22 +121,38 @@ class LLMClient {
 
   // ---- Ortak ----
 
-  List<Map<String, dynamic>> _claudeUser(String user) => [
-        {'role': 'user', 'content': user}
+  List<Map<String, dynamic>> _claudeUser(String user, {String? imageBase64, String imageMime = 'image/png'}) => [
+        {
+          'role': 'user',
+          'content': imageBase64 == null
+              ? user
+              : [
+                  {
+                    'type': 'image',
+                    'source': {'type': 'base64', 'media_type': imageMime, 'data': imageBase64}
+                  },
+                  {'type': 'text', 'text': user},
+                ],
+        }
       ];
 
-  List<Map<String, dynamic>> _geminiUser(String user) => [
+  List<Map<String, dynamic>> _geminiUser(String user, {String? imageBase64, String imageMime = 'image/png'}) => [
         {
           'role': 'user',
           'parts': [
-            {'text': user}
+            if (imageBase64 != null)
+              {
+                'inline_data': {'mime_type': imageMime, 'data': imageBase64}
+              },
+            {'text': user},
           ]
         }
       ];
 
-  Stream<String> stream(LLMConfig c, {required String system, required String user, int maxTokens = 2048}) => c.provider == LLMProvider.claude
-      ? _claudeStream(c.model, system, _claudeUser(user), maxTokens)
-      : _geminiStream(c.model, system, _geminiUser(user), maxTokens);
+  Stream<String> stream(LLMConfig c, {required String system, required String user, int maxTokens = 2048, String? imageBase64, String imageMime = 'image/png'}) =>
+      c.provider == LLMProvider.claude
+          ? _claudeStream(c.model, system, _claudeUser(user, imageBase64: imageBase64, imageMime: imageMime), maxTokens)
+          : _geminiStream(c.model, system, _geminiUser(user, imageBase64: imageBase64, imageMime: imageMime), maxTokens);
 
   Stream<String> streamChat(LLMConfig c,
       {required String system, required String context, required List<ChatTurn> turns, int maxTokens = 2048}) {
@@ -144,7 +160,7 @@ class LLMClient {
       final msgs = <Map<String, dynamic>>[];
       for (var i = 0; i < turns.length; i++) {
         final t = turns[i];
-        if (t.isUser && i == 0) {
+        if (t.isUser && i == 0 && context.isNotEmpty) {
           msgs.add({
             'role': 'user',
             'content': [
@@ -161,7 +177,7 @@ class LLMClient {
     final contents = <Map<String, dynamic>>[];
     for (var i = 0; i < turns.length; i++) {
       final t = turns[i];
-      if (t.isUser && i == 0) {
+      if (t.isUser && i == 0 && context.isNotEmpty) {
         contents.add({
           'role': 'user',
           'parts': [

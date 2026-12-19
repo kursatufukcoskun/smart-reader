@@ -10,7 +10,9 @@ struct ReaderApp: App {
     @StateObject private var bookmarks = BookmarkStore()
     @StateObject private var knownWords = KnownWordStore()
     @StateObject private var bookCards = BookCardStore()
+    @StateObject private var journal = JournalStore()
     @StateObject private var tracker = ReadingTracker()
+    @StateObject private var focus = FocusController()
     @StateObject private var sync = SyncManager()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -31,6 +33,7 @@ struct ReaderApp: App {
     var body: some Scene {
         WindowGroup {
             LibraryView()
+                .focusAlerts()
                 .environmentObject(library)
                 .environmentObject(settings)
                 .environmentObject(vocab)
@@ -38,9 +41,11 @@ struct ReaderApp: App {
                 .environmentObject(bookmarks)
                 .environmentObject(knownWords)
                 .environmentObject(bookCards)
+                .environmentObject(journal)
                 .environmentObject(tracker)
+                .environmentObject(focus)
                 .environmentObject(sync)
-                .onAppear { settings.applySystem(dark: SystemAppearance.isDark); wireMastery() }
+                .onAppear { settings.applySystem(dark: SystemAppearance.isDark); wireMastery(); focus.attach(tracker: tracker, highlights: highlights) }
                 .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in
                     settings.applySystem(dark: SystemAppearance.isDark)
                 }
@@ -56,13 +61,13 @@ struct ReaderApp: App {
                     case .inactive:
                         // Mac'te pencere kapanınca uygulama arka plana düşmeyebilir; veriyi şimdiden yaz
                         #if targetEnvironment(macCatalyst)
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); tracker.save()
                         #endif
                     case .active:
                         settings.applySystem(dark: SystemAppearance.isDark)
                         sync.syncSoon()
                     case .background:
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); tracker.save()
                         Task { await NotificationScheduler.refresh(settings: settings, tracker: tracker, vocab: vocab) }
                         WidgetBridge.update(library: library, tracker: tracker, settings: settings)
                         sync.syncSoon(inBackgroundTask: true)

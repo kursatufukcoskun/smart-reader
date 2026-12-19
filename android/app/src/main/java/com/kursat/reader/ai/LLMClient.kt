@@ -126,10 +126,23 @@ object ClaudeClient {
             .build()
     }
 
-    fun stream(model: String, system: String, user: String, maxTokens: Int = 2048): Flow<String> {
+    fun stream(model: String, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = null, imageMime: String = "image/png"): Flow<String> {
+        val content: Any = if (imageBase64 == null) user else JSONArray()
+            .put(JSONObject().apply {
+                put("type", "image")
+                put("source", JSONObject().apply {
+                    put("type", "base64")
+                    put("media_type", imageMime)
+                    put("data", imageBase64)
+                })
+            })
+            .put(JSONObject().apply {
+                put("type", "text")
+                put("text", user)
+            })
         val msgs = JSONArray().put(JSONObject().apply {
             put("role", "user")
-            put("content", user)
+            put("content", content)
         })
         return streamMessages(model, system, msgs, maxTokens)
     }
@@ -143,7 +156,7 @@ object ClaudeClient {
     ): Flow<String> {
         val msgs = JSONArray()
         turns.forEachIndexed { i, t ->
-            if (t.role == ChatTurn.Role.user && i == 0) {
+            if (t.role == ChatTurn.Role.user && i == 0 && context.isNotEmpty()) {
                 val contentArr = JSONArray()
                     .put(JSONObject().apply {
                         put("type", "text")
@@ -294,11 +307,21 @@ object GeminiClient {
         return sb.toString()
     }
 
-    fun stream(model: String, system: String, user: String, maxTokens: Int = 2048): Flow<String> {
+    fun stream(model: String, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = null, imageMime: String = "image/png"): Flow<String> {
+        val parts = JSONArray()
+        if (imageBase64 != null) {
+            parts.put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject().put("mime_type", imageMime).put("data", imageBase64)
+                )
+            )
+        }
+        parts.put(JSONObject().put("text", user))
         val contents = JSONArray().put(
             JSONObject().apply {
                 put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", user)))
+                put("parts", parts)
             }
         )
         return streamContents(model, system, contents, maxTokens)
@@ -313,7 +336,7 @@ object GeminiClient {
     ): Flow<String> {
         val contents = JSONArray()
         turns.forEachIndexed { i, t ->
-            if (t.role == ChatTurn.Role.user && i == 0) {
+            if (t.role == ChatTurn.Role.user && i == 0 && context.isNotEmpty()) {
                 contents.put(
                     JSONObject().apply {
                         put("role", "user")
@@ -401,10 +424,10 @@ object GeminiClient {
 }
 
 object LLMClient {
-    fun stream(c: LLMConfig, system: String, user: String, maxTokens: Int = 2048): Flow<String> =
+    fun stream(c: LLMConfig, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = null, imageMime: String = "image/png"): Flow<String> =
         when (c.provider) {
-            LLMProvider.claude -> ClaudeClient.stream(c.model, system, user, maxTokens)
-            LLMProvider.gemini -> GeminiClient.stream(c.model, system, user, maxTokens)
+            LLMProvider.claude -> ClaudeClient.stream(c.model, system, user, maxTokens, imageBase64, imageMime)
+            LLMProvider.gemini -> GeminiClient.stream(c.model, system, user, maxTokens, imageBase64, imageMime)
         }
 
     fun streamChat(

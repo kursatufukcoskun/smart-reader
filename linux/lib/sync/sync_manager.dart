@@ -12,6 +12,7 @@ import '../model/book_cards.dart';
 import '../model/bookmark.dart';
 import '../model/enums.dart';
 import '../model/highlight.dart';
+import '../model/journal.dart';
 import '../model/known_words.dart';
 import '../model/library_store.dart';
 import '../model/reading_tracker.dart';
@@ -32,6 +33,7 @@ class SyncManager extends ChangeNotifier {
   final VocabStore vocab;
   final KnownWordStore knownWords;
   final BookCardStore bookCards;
+  final JournalStore journal;
   final BookmarkStore bookmarks;
   final ReadingTracker tracker;
   final ReaderSettings settings;
@@ -55,6 +57,7 @@ class SyncManager extends ChangeNotifier {
     required this.vocab,
     required this.knownWords,
     required this.bookCards,
+    required this.journal,
     required this.bookmarks,
     required this.tracker,
     required this.settings,
@@ -77,6 +80,7 @@ class SyncManager extends ChangeNotifier {
     vocab.onChanged = syncSoon;
     knownWords.onChanged = syncSoon;
     bookCards.onChanged = syncSoon;
+    journal.onChanged = syncSoon;
     bookmarks.onChanged = syncSoon;
     library.onChanged = syncSoon;
     JsonFile(File(p.join(dir.path, 'sync-state.json'))).read().then((j) {
@@ -169,6 +173,7 @@ class SyncManager extends ChangeNotifier {
         await _syncItems<VocabEntry>(name: 'vocab.json', files: files, store: vocab, fromJson: VocabEntry.fromJson);
         await _syncItems<KnownWord>(name: 'known-words.json', files: files, store: knownWords, fromJson: KnownWord.fromJson);
         await _syncItems<BookCard>(name: 'bookcards.json', files: files, store: bookCards, fromJson: BookCard.fromJson);
+        await _syncItems<JournalEntry>(name: 'journal.json', files: files, store: journal, fromJson: JournalEntry.fromJson);
         await _syncItems<Bookmark>(name: 'bookmarks.json', files: files, store: bookmarks, fromJson: Bookmark.fromJson);
         await _syncLibrary(files);
         await _syncProgress(files);

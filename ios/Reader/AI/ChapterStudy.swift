@@ -79,6 +79,16 @@ final class ChapterStudyModel: ObservableObject, Identifiable {
         ResponseCache.key("study", config.cacheID, bookID.uuidString, scopeKey, language)
     }
 
+    /// Feynman modu: okurun kendi cümleleriyle açıklamasını teknik doğruluk açısından değerlendirir.
+    func gradeFeynman(question: String, answer: String) async throws -> String {
+        try await LLMClient.complete(
+            config,
+            system: Prompts.assistantSystem,
+            user: Prompts.feynmanGrade(question: question, userAnswer: answer, chapterContext: text),
+            maxTokens: 1500
+        )
+    }
+
     func load(force: Bool = false) async {
         if isLoading { return }
         if !force, data != nil { return }

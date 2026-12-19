@@ -130,4 +130,88 @@ final class BookCardStore: ObservableObject {
         let m = Dictionary(uniqueKeysWithValues: deleted.map { ($0.key.uuidString, $0.value) })
         if let data = try? JSONEncoder().encode(m) { try? data.write(to: deletedURL, options: .atomic) }
     }
+
+    /// Bu kartın diğer kitaplardaki kartlar, vurgular ve okuma günlüğüyle eşleşmeleri.
+    func crossBookMatches(
+        for card: BookCard,
+        books: [Book],
+        highlights: [Highlight],
+        journal: [JournalEntry]
+    ) -> [CrossBookMatch] {
+        let titles = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0.title) })
+        let terms = Set(([card.name] + (card.aliases ?? [])).map(BookCard.norm).filter { !$0.isEmpty })
+        let longTerms = terms.filter { $0.count >= 3 }
+        var out: [CrossBookMatch] = []
+
+        for other in items where other.bookID != card.bookID {
+            if terms.contains(where: { other.matches($0) }) {
+                out.append(CrossBookMatch(
+                    bookTitle: titles[other.bookID] ?? "Diğer kitap",
+                    sourceKind: "Kart",
+                    snippet: other.summary.isEmpty ? other.name : other.summary
+                ))
+            }
+        }
+        if !longTerms.isEmpty {
+            func containsTerm(_ raw: String) -> Bool {
+                let n = " \(BookCard.norm(raw)) "
+                return longTerms.contains { n.contains(" \($0) ") }
+            }
+            for h in highlights where h.bookID != card.bookID && !h.isInsight {
+                if out.count >= 8 { break }
+                if containsTerm(h.text) || containsTerm(h.note) {
+                    out.append(CrossBookMatch(
+                        bookTitle: titles[h.bookID] ?? "Diğer kitap",
+                        sourceKind: "Vurgu",
+                        snippet: h.note.isEmpty ? h.text : "\(h.text) — \(h.note)"
+                    ))
+                }
+            }
+            for j in journal where j.bookID != card.bookID && !j.note.isEmpty {
+                if out.count >= 10 { break }
+                if containsTerm(j.note) {
+                    out.append(CrossBookMatch(
+                        bookTitle: titles[j.bookID] ?? "Diğer kitap",
+                        sourceKind: "Günlük",
+                        snippet: "\(j.chapterTitle): \(j.note)"
+                    ))
+                }
+            }
+        }
+        return out
+    }
+
+    /// En az 2 farklı kitapta ortak geçen kavramlar (kitaplar arası bilgi ağı).
+    func sharedConcepts(books: [Book]) -> [SharedConcept] {
+        let titles = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0.title) })
+        var groups: [String: [BookCard]] = [:]
+        for c in items {
+            let key = BookCard.norm(c.name)
+            if !key.isEmpty { groups[key, default: []].append(c) }
+        }
+        var out: [SharedConcept] = []
+        for (_, list) in groups {
+            var byBook: [UUID: BookCard] = [:]
+            for c in list where byBook[c.bookID] == nil { byBook[c.bookID] = c }
+            guard byBook.count >= 2, let first = byBook.values.first else { continue }
+            let mentions = byBook.map { (titles[$0.key] ?? "Kitap", $0.value.summary) }
+                .sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+            out.append(SharedConcept(name: first.name, kind: first.kind, mentions: mentions))
+        }
+        return out.sorted { $0.mentions.count > $1.mentions.count }
+    }
+}
+
+struct CrossBookMatch: Identifiable {
+    let id = UUID()
+    let bookTitle: String
+    let sourceKind: String
+    let snippet: String
+}
+
+struct SharedConcept: Identifiable {
+    let id = UUID()
+    let name: String
+    let kind: String
+    let mentions: [(bookTitle: String, summary: String)]
 }

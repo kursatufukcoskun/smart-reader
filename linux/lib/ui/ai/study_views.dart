@@ -17,7 +17,7 @@ class ChapterStudyView extends StatefulWidget {
 }
 
 class _ChapterStudyViewState extends State<ChapterStudyView> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs = TabController(length: 5, vsync: this);
   final Map<int, int> _answers = {};
 
   ChapterStudyModel get m => widget.model;
@@ -58,7 +58,11 @@ class _ChapterStudyViewState extends State<ChapterStudyView> with SingleTickerPr
                 IconButton(tooltip: 'Kapat', icon: const Icon(Icons.close), onPressed: widget.onClose),
               ]),
             ),
-            TabBar(controller: _tabs, tabs: const [Tab(text: 'Özet'), Tab(text: 'Kavramlar'), Tab(text: 'Quiz'), Tab(text: 'Soru-cevap')]),
+            TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              tabs: const [Tab(text: 'Özet'), Tab(text: 'Kavramlar'), Tab(text: 'Quiz'), Tab(text: 'Soru-cevap'), Tab(text: 'Feynman')],
+            ),
             Expanded(
               child: m.isLoading
                   ? const Center(child: CircularProgressIndicator())
@@ -66,7 +70,7 @@ class _ChapterStudyViewState extends State<ChapterStudyView> with SingleTickerPr
                       ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(m.error!)))
                       : m.data == null
                           ? const SizedBox()
-                          : TabBarView(controller: _tabs, children: [_summary(m.data!), _concepts(m.data!), _quiz(m.data!), _qa(m.data!)]),
+                          : TabBarView(controller: _tabs, children: [_summary(m.data!), _concepts(m.data!), _quiz(m.data!), _qa(m.data!), _FeynmanTab(model: m, data: m.data!)]),
             ),
           ]),
         ),
@@ -239,4 +243,130 @@ class _HardWordsViewState extends State<HardWordsView> {
       ),
     );
   }
+}
+
+class _FeynmanTab extends StatefulWidget {
+  final ChapterStudyModel model;
+  final StudyData data;
+  const _FeynmanTab({required this.model, required this.data});
+
+  @override
+  State<_FeynmanTab> createState() => _FeynmanTabState();
+}
+
+class _FeynmanTabState extends State<_FeynmanTab> {
+  late final List<String> _prompts = [
+    for (final c in widget.data.concepts.take(4)) '${c.term} kavramını 3 cümlede kendi kelimelerinle açıkla.',
+    for (final q in widget.data.qa.take(3)) q.question,
+    if (widget.data.concepts.isEmpty && widget.data.qa.isEmpty) 'Bu bölümün ana mekanizmasını kendi kelimelerinle özetle.',
+  ];
+  int _selected = 0;
+  final _answer = TextEditingController();
+  bool _grading = false;
+  String? _feedback, _error;
+  bool _addedCard = false;
+
+  @override
+  void dispose() {
+    _answer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _grade() async {
+    final text = _answer.text.trim();
+    if (text.isEmpty || _grading) return;
+    setState(() {
+      _grading = true;
+      _error = null;
+      _feedback = null;
+      _addedCard = false;
+    });
+    try {
+      final out = await widget.model.gradeFeynman(_prompts[_selected], text);
+      if (mounted) setState(() => _feedback = out);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _grading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
+        Text('Feynman Modu — Kendi Cümlelerinle Anlat', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 6),
+        Text('Bir kavram/soru seç, kitabına bakmadan kendi kelimelerinle açıkla. Yapay zekâ eksik veya yanlış teknik nüansları yakalasın.',
+            style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 12),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (var i = 0; i < _prompts.length; i++)
+            ChoiceChip(
+              label: Text('Soru ${i + 1}'),
+              selected: _selected == i,
+              onSelected: (_) => setState(() {
+                _selected = i;
+                _feedback = null;
+                _error = null;
+                _addedCard = false;
+              }),
+            ),
+        ]),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(_prompts[_selected], style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _answer,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            hintText: 'Kendi cümlelerinle açıkla (2-4 cümle)…',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          FilledButton.icon(
+            onPressed: _grading ? null : _grade,
+            icon: _grading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.psychology_alt_outlined, size: 18),
+            label: Text(_grading ? 'Değerlendiriliyor…' : 'Açıklamamı değerlendir'),
+          ),
+        ]),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ],
+        if (_feedback != null) ...[
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                MarkdownText(_feedback!),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _addedCard
+                      ? null
+                      : () {
+                          final ok = context.read<VocabStore>().addCard(
+                                _prompts[_selected],
+                                _feedback!,
+                                '',
+                                widget.model.book.id,
+                                widget.model.book.title,
+                              );
+                          setState(() => _addedCard = true);
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Tekrar kartına eklendi' : 'Zaten kartlarda var')));
+                        },
+                  icon: Icon(_addedCard ? Icons.check : Icons.add_card, size: 18),
+                  label: Text(_addedCard ? 'Tekrar kartına eklendi' : 'Eksikleri tekrar kartına ekle'),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      ]);
 }

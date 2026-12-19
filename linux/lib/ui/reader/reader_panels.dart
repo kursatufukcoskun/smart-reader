@@ -11,6 +11,7 @@ import '../shared/quote_card.dart';
 import '../shared/speech_bar.dart';
 import '../../model/library_store.dart';
 import '../../model/known_words.dart';
+import '../../model/reading_tracker.dart';
 
 /// İçindekiler, yer imleri ve vurgular (yan panel).
 class ContentsPanel extends StatelessWidget {
@@ -40,25 +41,70 @@ class ContentsPanel extends StatelessWidget {
       );
 }
 
-class _Toc extends StatelessWidget {
+class _Toc extends StatefulWidget {
   final EpubReaderModel model;
   final VoidCallback onClose;
   const _Toc({required this.model, required this.onClose});
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: model,
-        builder: (context, _) => ListView(children: [
+  State<_Toc> createState() => _TocState();
+}
+
+class _TocState extends State<_Toc> {
+  @override
+  void initState() {
+    super.initState();
+    widget.model.ensureChapterDensity();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.model;
+    final tracker = context.watch<ReadingTracker>();
+    return ListenableBuilder(
+      listenable: model,
+      builder: (context, _) {
+        final cw = model.book.chapterWords;
+        final seenSpine = <int>{};
+        return ListView(children: [
           for (final t in model.pkg.toc)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.only(left: 16.0 + 16 * t.level, right: 16),
-              selected: t.spineIndex == model.chapterIndex,
-              title: Text(t.title),
-              onTap: () => model.openToc(t),
-            ),
-        ]),
-      );
+            Builder(builder: (context) {
+              final firstForSpine = seenSpine.add(t.spineIndex);
+              final showMeta = t.fragment == null || firstForSpine;
+              final words = (showMeta && cw != null && t.spineIndex >= 0 && t.spineIndex < cw.length) ? cw[t.spineIndex] : 0;
+              final density = showMeta ? (model.chapterDensity[t.spineIndex] ?? 0) : 0;
+              final dense = density >= 4;
+              return ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.only(left: 16.0 + 16 * t.level, right: 12),
+                selected: t.spineIndex == model.chapterIndex,
+                title: Text(t.title),
+                trailing: (words > 0 || dense)
+                    ? Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (dense)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: const Text('⚡ Yoğun', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFFB45309))),
+                          ),
+                        if (words > 0)
+                          Text(
+                            '~${durationText(tracker.secondsToRead(words.toDouble()))}',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
+                          ),
+                      ])
+                    : null,
+                onTap: () => model.openToc(t),
+              );
+            }),
+        ]);
+      },
+    );
+  }
 }
 
 class _Bookmarks extends StatelessWidget {
@@ -218,26 +264,80 @@ class ReaderSettingsPanel extends StatelessWidget {
         ),
         Expanded(
           child: ListView(children: [
+            section('Okuma profilleri'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(spacing: 8, runSpacing: 6, children: [
+                for (final p in rs.allProfiles)
+                  InputChip(
+                    label: Text(p.name),
+                    selected: s.activeProfile == p.id,
+                    onPressed: () => rs.applyProfile(p),
+                    onDeleted: p.builtIn ? null : () => rs.deleteProfile(p.id),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 16),
+                  label: const Text('Kaydet…'),
+                  onPressed: () async {
+                    final c = TextEditingController();
+                    final name = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Profil olarak kaydet'),
+                        content: TextField(controller: c, autofocus: true, decoration: const InputDecoration(hintText: 'Örn. Akşam roman'), onSubmitted: (v) => Navigator.pop(ctx, v)),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Vazgeç')),
+                          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Kaydet')),
+                        ],
+                      ),
+                    );
+                    if (name != null && name.trim().isNotEmpty) rs.saveCurrentAsProfile(name);
+                  },
+                ),
+              ]),
+            ),
             section('Tema'),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final t in ReaderTheme.values)
-                  InkWell(
-                    onTap: () => rs.chooseTheme(t),
-                    child: Container(
-                      width: 72,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: t.bg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: t == s.theme ? const Color(0xFFFF9500) : Colors.grey, width: t == s.theme ? 3 : 1),
-                      ),
-                      child: Text('Aa', style: TextStyle(color: t.text, fontWeight: FontWeight.bold)),
+                  Tooltip(
+                    message: t.title,
+                    child: InkWell(
+                      onTap: () => rs.chooseTheme(t),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Container(
+                          width: 64,
+                          height: 40,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: t.bg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: t == s.theme ? const Color(0xFFFF9500) : Colors.grey, width: t == s.theme ? 3 : 1),
+                          ),
+                          child: Text('Aa', style: TextStyle(color: t.text, fontWeight: FontWeight.bold)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(t.title, style: Theme.of(context).textTheme.labelSmall),
+                      ]),
                     ),
                   ),
               ]),
+            ),
+            slider('Sıcak ışık filtresi', s.warmth, 0, 1, (v) => rs.update((x) => x.copyWith(warmth: v)), '${(s.warmth * 100).round()}%'),
+            SwitchListTile(
+              dense: true,
+              title: const Text('Kağıt dokusu'),
+              subtitle: const Text('Hafif mat kağıt greni ekler'),
+              value: s.paperTexture,
+              onChanged: (v) => rs.update((x) => x.copyWith(paperTexture: v)),
+            ),
+            SwitchListTile(
+              dense: true,
+              title: const Text('İlerlemeyi gizle (sakin alt çubuk)'),
+              subtitle: const Text('Yüzde ve süre yerine ince ilerleme çizgisi'),
+              value: s.hideProgress,
+              onChanged: (v) => rs.update((x) => x.copyWith(hideProgress: v)),
             ),
             SwitchListTile(
               dense: true,
@@ -249,11 +349,19 @@ class ReaderSettingsPanel extends StatelessWidget {
                 return x.theme.isDark ? n.copyWith(nightTheme: x.theme) : n.copyWith(dayTheme: x.theme);
               }),
             ),
-            section('Yazı tipi'),
+            section('Yazı tipi ve tipografi'),
             enumChips<ReaderFont>(ReaderFont.values, s.font, (e) => e.title, (v) => rs.update((x) => x.copyWith(font: v))),
             slider('Punto', s.fontScale, 0.7, 2.2, (v) => rs.update((x) => x.copyWith(fontScale: v)), '${(s.fontScale * 100).round()}%'),
+            slider('Yazı kalınlığı', s.fontWeight.toDouble(), 300, 700, (v) => rs.update((x) => x.copyWith(fontWeight: (v / 50).round() * 50)), '${s.fontWeight}'),
             slider('Satır aralığı', s.lineHeight, 1.1, 2.2, (v) => rs.update((x) => x.copyWith(lineHeight: v)), s.lineHeight.toStringAsFixed(2)),
+            slider('Satır genişliği (kaydırma)', s.maxWidthCh.toDouble(), 0, 85, (v) {
+              final c = v < 40 ? 0 : v.round();
+              rs.update((x) => x.copyWith(maxWidthCh: c));
+            }, s.maxWidthCh == 0 ? 'Tam ekran' : '${s.maxWidthCh} karakter'),
             slider('Kenar boşluğu', s.margin, 2, 25, (v) => rs.update((x) => x.copyWith(margin: v)), '%${s.margin.round()}'),
+            slider('Paragraf aralığı', s.paragraphSpacing, 0.0, 2.0, (v) => rs.update((x) => x.copyWith(paragraphSpacing: (v * 10).round() / 10)), '${s.paragraphSpacing.toStringAsFixed(1)} em'),
+            slider('İlk satır girintisi', s.paragraphIndent, 0.0, 2.5, (v) => rs.update((x) => x.copyWith(paragraphIndent: (v * 4).round() / 4)), s.paragraphIndent == 0 ? 'Kapalı' : '${s.paragraphIndent.toStringAsFixed(2)} em'),
+            slider('Harf aralığı', s.letterSpacing, -0.02, 0.12, (v) => rs.update((x) => x.copyWith(letterSpacing: (v * 100).round() / 100)), s.letterSpacing == 0 ? 'Normal' : '${s.letterSpacing.toStringAsFixed(2)} em'),
             section('Hizalama ve tireleme'),
             enumChips<TextAlignMode>(TextAlignMode.values, s.textAlign, (e) => e.title, (v) => rs.update((x) => x.copyWith(textAlign: v))),
             const SizedBox(height: 8),
@@ -267,6 +375,13 @@ class ReaderSettingsPanel extends StatelessWidget {
             section('Okuma yardımcıları'),
             SwitchListTile(dense: true, title: const Text('Biyonik okuma'), value: s.bionic, onChanged: (v) => rs.update((x) => x.copyWith(bionic: v))),
             SwitchListTile(dense: true, title: const Text('Satır odaklayıcı'), value: s.readingRuler, onChanged: (v) => rs.update((x) => x.copyWith(readingRuler: v))),
+            SwitchListTile(
+              dense: true,
+              title: const Text('Paragraf odaklama'),
+              subtitle: const Text('Okunan paragraf dışını soldurur (↑/↓ ile geç)'),
+              value: s.paragraphFocus,
+              onChanged: (v) => rs.update((x) => x.copyWith(paragraphFocus: v)),
+            ),
             const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 0), child: Text('Kelime ipucu yoğunluğu')),
             enumChips<GlossLevel>(GlossLevel.values, s.glossLevel, (e) => e.title, (v) => rs.update((x) => x.copyWith(glossLevel: v))),
             section('Dil öğrenme modu'),

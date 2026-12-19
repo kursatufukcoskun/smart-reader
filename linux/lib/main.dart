@@ -35,6 +35,7 @@ class SmartReaderApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: app.hlReviews),
           ChangeNotifierProvider.value(value: app.knownWords),
           ChangeNotifierProvider.value(value: app.bookCards),
+          ChangeNotifierProvider.value(value: app.journal),
           ChangeNotifierProvider.value(value: app.recs),
         ],
         child: MaterialApp(

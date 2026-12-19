@@ -1,8 +1,7 @@
 import SwiftUI
 
 private func chatMarkdown(_ s: String) -> AttributedString {
-    let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
+    RichMarkdown.inline(s, fontSize: 16)
 }
 
 struct ChatView: View {
@@ -130,9 +129,7 @@ struct ChatView: View {
                     ProgressView().padding(12)
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(chatMarkdown(m.text))
-                            .font(.system(size: 17)).lineSpacing(4)
-                            .textSelection(.enabled)
+                        RichMarkdownView(text: m.text, fontSize: 16)
                         if !chat.isStreaming, chat.saveNote != nil {
                             let saved = savedNotes.contains(m.id)
                             Button {

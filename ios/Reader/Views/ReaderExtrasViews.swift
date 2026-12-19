@@ -264,11 +264,16 @@ struct BookCardsView: View {
     var page: Int?
     var onUpdate: (() async -> String)?
     var focusID: UUID?
+    var onJump: ((Int?, Int?) -> Void)? = nil
     @EnvironmentObject var store: BookCardStore
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var highlights: HighlightStore
+    @EnvironmentObject var journal: JournalStore
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var kind: String?
     @State private var showAll = false
+    @State private var showNetwork = false
     @State private var busy = false
     @State private var message: String?
     @State private var editing: BookCard?
@@ -343,6 +348,38 @@ struct BookCardsView: View {
                             if let a = c.aliases, !a.isEmpty {
                                 Text("Diğer adlar: \(a.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
                             }
+                            let cross = store.crossBookMatches(for: c, books: library.books, highlights: highlights.items, journal: journal.items)
+                            if !cross.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Diğer kitaplarından bağlantılar (\(cross.count))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                    ForEach(cross) { m in
+                                        Text("• \(m.bookTitle) (\(m.sourceKind)): \(m.snippet)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(3)
+                                    }
+                                }
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                .padding(.top, 2)
+                            }
+                            if let onJump, c.firstChapter != nil || c.firstPage != nil {
+                                Button {
+                                    onJump(c.firstChapter, c.firstPage)
+                                    dismiss()
+                                } label: {
+                                    Label(
+                                        c.firstChapter.map { "İlk tanıma git (Bölüm \($0 + 1))" } ?? "İlk tanıma git (Sayfa \((c.firstPage ?? 0) + 1))",
+                                        systemImage: "arrow.uturn.backward.circle"
+                                    )
+                                    .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.borderless)
+                                .padding(.top, 2)
+                            }
                         }
                         .padding(.vertical, 2)
                         .listRowBackground(c.id == focusID ? Color.accentColor.opacity(0.12) : nil)
@@ -356,8 +393,61 @@ struct BookCardsView: View {
             .searchable(text: $query, prompt: "Kart ara")
             .navigationTitle("Kitap kartları")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Kapat") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showNetwork = true } label: { Label("Bilgi ağı", systemImage: "point.3.connected.trianglepath.dotted") }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Kapat") { dismiss() } }
+            }
             .sheet(item: $editing) { c in BookCardEditor(card: c).presentationDetents([.large]) }
+            .sheet(isPresented: $showNetwork) {
+                CrossBookNetworkSheet(concepts: store.sharedConcepts(books: library.books))
+                    .presentationDetents([.medium, .large])
+            }
+        }
+    }
+}
+
+struct CrossBookNetworkSheet: View {
+    let concepts: [SharedConcept]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if concepts.isEmpty {
+                    ContentUnavailableView(
+                        "Henüz ortak kavram yok",
+                        systemImage: "point.3.connected.trianglepath.dotted",
+                        description: Text("Farklı kitaplarda “Kitap kartları → Güncelle” kullandıkça ortak kavramlar burada otomatik bağlanır.")
+                    )
+                } else {
+                    List(concepts) { sc in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(sc.name).font(.headline)
+                                Spacer()
+                                Text("\(sc.mentions.count) kitap")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8).padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            }
+                            ForEach(Array(sc.mentions.enumerated()), id: \.offset) { _, m in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("• \(m.bookTitle)").font(.caption.weight(.semibold))
+                                    if !m.summary.isEmpty {
+                                        Text(m.summary).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("Kitaplar arası bilgi ağı")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Kapat") { dismiss() } } }
         }
     }
 }

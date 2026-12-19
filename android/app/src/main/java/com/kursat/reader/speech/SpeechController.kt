@@ -296,10 +296,12 @@ class SpeechController(context: Context, private val settings: ReaderSettings) {
     private suspend fun speakUnit(i: Int) {
         val s = settings.current
         val engine = effectiveEngine()
-        Log.i("ReaderSpeech", "unit $i engine=$engine tts=${s.ttsLanguage} target=${s.targetLanguage} detected=$sourceLang provider=${s.provider} model=${s.config(LLMTier.fast).model} text='${units[i].text.take(60)}'")
+        val cleaned = cleanTechText(units[i].text, s.ttsTechFilter)
+        if (cleaned.isEmpty()) return
+        Log.i("ReaderSpeech", "unit $i engine=$engine tts=${s.ttsLanguage} target=${s.targetLanguage} detected=$sourceLang provider=${s.provider} model=${s.config(LLMTier.fast).model} text='${cleaned.take(60)}'")
         prefetch(i, engine)
         try {
-            if (needsTranslation(units[i].text)) _busy.value = "Çevriliyor…"
+            if (needsTranslation(cleaned)) _busy.value = "Çevriliyor…"
             val text = try {
                 textJob(i).await()
             } catch (e: CancellationException) {
@@ -316,8 +318,9 @@ class SpeechController(context: Context, private val settings: ReaderSettings) {
                 return
             }
             if (!coroutineContext.isActive) return
-            Log.i("ReaderSpeech", "resolved unit $i translated=${text != units[i].text} -> '${text.take(60)}'")
-            val translated = text != units[i].text
+            if (text.isBlank()) return
+            Log.i("ReaderSpeech", "resolved unit $i translated=${text != cleaned} -> '${text.take(60)}'")
+            val translated = text != cleaned
             _caption.value = if (translated) text else null
             if (translated && settings.current.ttsShowInPage) source?.showTranslation(units[i].id, text)
             if (engine == TTSEngine.gemini) {
@@ -340,11 +343,11 @@ class SpeechController(context: Context, private val settings: ReaderSettings) {
             if (engine == TTSEngine.gemini) {
                 geminiFailed = true
                 _notice.value = "Gemini sesi alınamadı, sistem sesine geçildi: ${e.message}"
-                val text = runCatching { textJob(i).await() }.getOrDefault(units[i].text)
-                speakSystem(text)
+                val text = runCatching { textJob(i).await() }.getOrDefault(cleaned)
+                if (text.isNotBlank()) speakSystem(text)
             } else {
                 _notice.value = e.message
-                speakSystem(units[i].text) // çeviri başarısızsa orijinal metni oku
+                speakSystem(cleaned) // çeviri başarısızsa orijinal metni oku
             }
         }
     }
@@ -371,9 +374,38 @@ class SpeechController(context: Context, private val settings: ReaderSettings) {
         return d != settings.current.ttsLanguage
     }
 
+    private val reUrl = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
+    private val reNumCite = Regex("\\[\\s*\\d+(?:\\s*[-–,]\\s*\\d+)*\\s*\\]")
+    private val reAuthorCite = Regex("\\((?:[A-Z][A-Za-z\\-]+(?:\\s+(?:et\\s+al\\.|and\\s+[A-Z][A-Za-z\\-]+|&\\s+[A-Z][A-Za-z\\-]+))?,\\s*\\d{4}[a-z]?(?:;\\s*)?)+\\)")
+    private val reCodeLead = Regex("^(?:#include|def |fn |func |struct |class |template\\s*<|import |public |private |return |for\\s*\\(|while\\s*\\()", RegexOption.MULTILINE)
+
+    /** Teknik filtre: kod bloklarını atlar; URL ve akademik atıfları temizler. */
+    private fun cleanTechText(raw: String, enabled: Boolean): String {
+        if (!enabled) return raw
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        var sym = 0
+        for (ch in trimmed) {
+            if (ch in "{};=<>[]_") sym++
+        }
+        val lines = trimmed.count { it == '\n' } + 1
+        if ((sym.toDouble() / trimmed.length >= 0.13 && sym >= 5) ||
+            (lines >= 2 && reCodeLead.containsMatchIn(trimmed) && (trimmed.contains('{') || trimmed.contains(';') || trimmed.contains('(')))
+        ) {
+            return ""
+        }
+        return trimmed
+            .replace(reUrl, " ")
+            .replace(reNumCite, "")
+            .replace(reAuthorCite, "")
+            .replace(Regex("\\s+([,.;:!?])"), "$1")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
     private fun textJob(i: Int): Deferred<String> = textJobs.getOrPut(i) {
-        val text = units[i].text
         val s = settings.current
+        val text = cleanTechText(units[i].text, s.ttsTechFilter)
         val target = s.ttsLanguage
         val cfg = s.config(LLMTier.fast)
         val src = sourceLang
@@ -381,6 +413,7 @@ class SpeechController(context: Context, private val settings: ReaderSettings) {
     }
 
     private suspend fun resolveText(text: String, target: TargetLanguage, cfg: com.kursat.reader.model.LLMConfig, chapterLang: TargetLanguage?): String {
+        if (text.isEmpty()) return ""
         val d = chapterLang ?: LanguageDetect.detect(text)
         if (d == null || d == target) return text
         if (text.count { it.isLetter() } < 2) return text

@@ -119,6 +119,7 @@ final class SyncManager: ObservableObject {
     private var bookmarks: BookmarkStore?
     private var knownWords: KnownWordStore?
     private var bookCards: BookCardStore?
+    private var journal: JournalStore?
     private var tracker: ReadingTracker?
     private var settings: ReaderSettings?
     private var bag = Set<AnyCancellable>()
@@ -151,10 +152,10 @@ final class SyncManager: ObservableObject {
     var deviceLabel: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : (UIDevice.current.userInterfaceIdiom == .mac ? "Mac" : "iPhone") }
 
     func attach(library: LibraryStore, highlights: HighlightStore, vocab: VocabStore, bookmarks: BookmarkStore,
-                knownWords: KnownWordStore, bookCards: BookCardStore,
+                knownWords: KnownWordStore, bookCards: BookCardStore, journal: JournalStore,
                 tracker: ReadingTracker, settings: ReaderSettings) {
         guard self.library == nil else { return }
-        self.knownWords = knownWords; self.bookCards = bookCards
+        self.knownWords = knownWords; self.bookCards = bookCards; self.journal = journal
         self.library = library; self.highlights = highlights; self.vocab = vocab; self.bookmarks = bookmarks
         self.tracker = tracker; self.settings = settings
         state = auth.isSignedIn ? .idle : .signedOut
@@ -205,7 +206,7 @@ final class SyncManager: ObservableObject {
         guard auth.isSignedIn, library != nil else { return }
         // Bir senkron sürerken yeni istek gelirse (ör. yeni vurgu) bitince bir tur daha yapılır.
         if busy { pendingResync = true; return }
-        guard let library, let highlights, let vocab, let bookmarks, let knownWords, let bookCards, let tracker, let settings else { return }
+        guard let library, let highlights, let vocab, let bookmarks, let knownWords, let bookCards, let journal, let tracker, let settings else { return }
         busy = true
         state = .syncing
         var files: [String: String] = [:]
@@ -231,6 +232,10 @@ final class SyncManager: ObservableObject {
                 try await syncCollection(name: "bookcards.json", files: files, drive: drive,
                                          local: bookCards.items, localDeleted: bookCards.deleted, stamp: { $0.stamp }) {
                     bookCards.replaceFromSync(items: $0, deleted: $1)
+                }
+                try await syncCollection(name: "journal.json", files: files, drive: drive,
+                                         local: journal.items, localDeleted: journal.deleted, stamp: { $0.stamp }) {
+                    journal.replaceFromSync(items: $0, deleted: $1)
                 }
                 try await syncLibrary(files: files, drive: drive, library: library)
                 try await syncProgress(files: files, drive: drive, library: library)

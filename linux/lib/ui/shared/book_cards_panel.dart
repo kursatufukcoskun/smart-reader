@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../app/app_state.dart';
 import '../../model/book_cards.dart';
 import 'markdown_text.dart';
 
@@ -13,7 +14,8 @@ class BookCardsPanel extends StatefulWidget {
   final Future<String?> Function()? onUpdate; // sonuç mesajı döner
   final VoidCallback? onClose;
   final String? focusCardId;
-  const BookCardsPanel({super.key, required this.bookId, this.chapter, this.page, this.onUpdate, this.onClose, this.focusCardId});
+  final void Function(int? chapter, int? page)? onJump;
+  const BookCardsPanel({super.key, required this.bookId, this.chapter, this.page, this.onUpdate, this.onClose, this.focusCardId, this.onJump});
 
   @override
   State<BookCardsPanel> createState() => _BookCardsPanelState();
@@ -71,9 +73,56 @@ class _BookCardsPanelState extends State<BookCardsPanel> {
     }
   }
 
+  Future<void> _showNetwork(BuildContext context, AppState app) async {
+    final shared = app.bookCards.sharedConcepts(app.library.books);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Kitaplar arası bilgi ağı (${shared.length})'),
+        content: SizedBox(
+          width: 520,
+          height: 440,
+          child: shared.isEmpty
+              ? const Center(
+                  child: Text(
+                    'Henüz birden fazla kitapta ortak geçen kavram kartı yok.\nFarklı kitaplarda “Kitap kartları → Güncelle” kullandıkça ortak kavramlar burada otomatik bağlanır.',
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              : ListView(children: [
+                  for (final sc in shared)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Row(children: [
+                            Expanded(child: Text(sc.name, style: const TextStyle(fontWeight: FontWeight.w700))),
+                            Chip(visualDensity: VisualDensity.compact, label: Text('${sc.mentions.length} kitap')),
+                          ]),
+                          const SizedBox(height: 6),
+                          for (final m in sc.mentions)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text('• ${m.$1}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                                if (m.$2.isNotEmpty) Text(m.$2, style: Theme.of(ctx).textTheme.bodySmall),
+                              ]),
+                            ),
+                        ]),
+                      ),
+                    ),
+                ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Kapat'))],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<BookCardStore>();
+    final app = context.watch<AppState>();
+    final store = app.bookCards;
     final all = store.forBook(widget.bookId);
     final visible = (_guard && !_all) ? all.where((c) => c.visibleAt(chapter: widget.chapter, page: widget.page)).toList() : all;
     final hidden = all.length - visible.length;
@@ -86,6 +135,11 @@ class _BookCardsPanelState extends State<BookCardsPanel> {
           padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
           child: Row(children: [
             Expanded(child: Text('Kitap kartları (${visible.length})', style: Theme.of(context).textTheme.titleMedium)),
+            IconButton(
+              tooltip: 'Kitaplar arası bilgi ağı',
+              icon: const Icon(Icons.hub_outlined, size: 20),
+              onPressed: () => _showNetwork(context, app),
+            ),
             if (widget.onUpdate != null)
               TextButton.icon(
                 onPressed: _busy ? null : _update,
@@ -131,7 +185,34 @@ class _BookCardsPanelState extends State<BookCardsPanel> {
                       children: [
                         MarkdownText(c.summary),
                         if (c.aliases.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Diğer adlar: ${c.aliases.join(', ')}', style: Theme.of(context).textTheme.bodySmall)),
+                        Builder(builder: (context) {
+                          final cross = store.crossBookMatches(c, books: app.library.books, highlights: app.highlights.items, journal: app.journal.items);
+                          if (cross.isEmpty) return const SizedBox.shrink();
+                          return Container(
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.25),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text('Diğer kitaplarından bağlantılar (${cross.length})', style: Theme.of(context).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 4),
+                              for (final m in cross)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text('• ${m.bookTitle} (${m.sourceKind}): ${m.snippet}', maxLines: 3, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+                                ),
+                            ]),
+                          );
+                        }),
                         Row(children: [
+                          if (widget.onJump != null && (c.firstChapter != null || c.firstPage != null))
+                            TextButton.icon(
+                              onPressed: () => widget.onJump!(c.firstChapter, c.firstPage),
+                              icon: const Icon(Icons.my_location, size: 16),
+                              label: Text(c.firstChapter != null ? 'İlk tanım (Bölüm ${c.firstChapter! + 1})' : 'İlk tanım (Sayfa ${c.firstPage! + 1})'),
+                            ),
                           TextButton.icon(onPressed: () => _edit(c), icon: const Icon(Icons.edit_outlined, size: 16), label: const Text('Düzenle')),
                           TextButton.icon(onPressed: () => store.deleteIds([c.id]), icon: const Icon(Icons.delete_outline, size: 16), label: const Text('Sil')),
                         ]),

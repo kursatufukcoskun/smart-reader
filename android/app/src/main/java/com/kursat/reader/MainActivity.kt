@@ -68,6 +68,8 @@ class ReaderApplication : Application() {
     lateinit var tracker: ReadingTracker
     lateinit var knownWords: com.kursat.reader.model.KnownWordStore
     lateinit var bookCards: com.kursat.reader.model.BookCardStore
+    lateinit var journal: com.kursat.reader.model.JournalStore
+    lateinit var focus: com.kursat.reader.model.FocusController
     lateinit var sync: SyncManager
 
     override fun onCreate() {
@@ -84,6 +86,8 @@ class ReaderApplication : Application() {
         tracker = ReadingTracker(this)
         knownWords = com.kursat.reader.model.KnownWordStore()
         bookCards = com.kursat.reader.model.BookCardStore()
+        journal = com.kursat.reader.model.JournalStore()
+        focus = com.kursat.reader.model.FocusController(tracker, highlights)
         vocab.onMastered = { e ->
             val sample = (e.paragraph + " " + e.word).take(600)
             val lang = (com.kursat.reader.model.LanguageDetect.detect(sample) ?: com.kursat.reader.model.TargetLanguage.en).code
@@ -98,7 +102,8 @@ class ReaderApplication : Application() {
             tracker = tracker,
             settings = settings,
             knownWords = knownWords,
-            bookCards = bookCards
+            bookCards = bookCards,
+            journal = journal
         )
         NotificationScheduler.refresh(this, settings, tracker, vocab)
         WidgetBridge.push(this, library, tracker, settings)
@@ -130,6 +135,7 @@ class MainActivity : ComponentActivity() {
                         pendingOpenBookId = pendingOpenBookId,
                         onConsumedPendingOpenBook = { pendingOpenBookId = null }
                     )
+                    com.kursat.reader.ui.shared.FocusDialogsHost(app.focus)
                 }
             }
         }

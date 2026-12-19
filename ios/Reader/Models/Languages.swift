@@ -85,6 +85,9 @@ enum TargetLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+/// Geriye uyumluluk takma adı (`LanguageDetect.detect(...)`).
+typealias LanguageDetect = TargetLanguage
+
 /// Seslendirme motoru.
 enum TTSEngine: String, CaseIterable, Identifiable {
     case system, gemini

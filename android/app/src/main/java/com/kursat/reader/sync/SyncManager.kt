@@ -136,6 +136,7 @@ class SyncManager(
     private val settings: ReaderSettings,
     private val knownWords: KnownWordStore,
     private val bookCards: BookCardStore,
+    private val journal: JournalStore,
     /** Bu cihazın insan okunur adı (progress.json `device`). */
     private val deviceLabel: String = android.os.Build.MODEL ?: "Android"
 ) {
@@ -302,6 +303,22 @@ class SyncManager(
                     stampOf = { it.stamp }
                 )
                 withContext(Dispatchers.Main) { bookCards.replaceFromSync(items, del) }
+                push(ItemsFile(items = items, deleted = del), name, files, raw)
+            }
+
+            // 3a''. journal.json
+            run {
+                val name = "journal.json"
+                val (remote, raw) = fetch<ItemsFile<JournalEntry>>(name, files)
+                val (items, del) = SyncMerge.items(
+                    local = journal.items.value,
+                    remote = remote?.items ?: emptyList(),
+                    localDeleted = journal.deleted,
+                    remoteDeleted = remote?.deleted ?: emptyMap(),
+                    idOf = { it.id },
+                    stampOf = { it.stamp }
+                )
+                withContext(Dispatchers.Main) { journal.replaceFromSync(items, del) }
                 push(ItemsFile(items = items, deleted = del), name, files, raw)
             }
 

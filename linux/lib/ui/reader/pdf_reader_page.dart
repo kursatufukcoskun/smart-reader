@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
@@ -51,6 +54,22 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   String? toast;
   Timer? _toastTimer;
   bool _invert = false;
+  final GlobalKey _captureKey = GlobalKey();
+  bool _cropMode = false;
+  Offset? _cropStart, _cropNow;
+  Uint8List? _pinnedPng;
+  bool _pinCollapsed = false;
+  Offset _pinOffset = const Offset(16, 16);
+  // arXiv / 2 sütunlu akademik makale modu
+  bool _columnMode = false;
+  int _columnQuad = 0; // 0: Sol Üst, 1: Sol Alt, 2: Sağ Üst, 3: Sağ Alt
+  ui.Image? _columnImg;
+  int _columnImgKey = -1;
+  // Aynı PDF içinde bölünmüş referans bölmesi
+  bool _splitRefOpen = false;
+  int _splitRefPage = 1;
+  ui.Image? _splitRefImg;
+  int _splitRefImgPage = -1;
   final _searchController = TextEditingController();
   bool _ready = false;
 
@@ -83,6 +102,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   void dispose() {
     _toastTimer?.cancel();
     _snippetTimer?.cancel();
+    _columnImg?.dispose();
+    _splitRefImg?.dispose();
     ai.removeListener(_onAi);
     app.library.removeListener(_onLibrary);
     speech.removeListener(_onSpeech);
@@ -360,6 +381,16 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
           config: smart,
           cacheKey: ResponseCache.key(['critique', smart.cacheID, text, para]),
         ));
+      case 'trace':
+        final smart = _cfg(LLMTier.smart);
+        ai.start(AIRequest(
+          title: 'Örnekle izle',
+          system: Prompts.technicalSystem,
+          user: Prompts.trace(text, para, b.title),
+          config: smart,
+          maxTokens: 2048,
+          cacheKey: ResponseCache.key(['trace2', smart.cacheID, text, para]),
+        ));
     }
   }
 
@@ -495,11 +526,19 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         if (e is KeyUpEvent || !_ready) return KeyEventResult.ignored;
         final k = e.logicalKey;
         if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) {
-          if (total == 0 || page < total) controller.goToPage(pageNumber: page + 1);
+          if (_columnMode) {
+            _stepColumn(1);
+          } else if (total == 0 || page < total) {
+            controller.goToPage(pageNumber: page + 1);
+          }
           return KeyEventResult.handled;
         }
         if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) {
-          if (page > 1) controller.goToPage(pageNumber: page - 1);
+          if (_columnMode) {
+            _stepColumn(-1);
+          } else if (page > 1) {
+            controller.goToPage(pageNumber: page - 1);
+          }
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -517,6 +556,37 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
           IconButton(tooltip: 'Kitap kartları', icon: const Icon(Icons.badge_outlined), onPressed: () => setState(() => panel = panel == _Panel.cards ? _Panel.none : _Panel.cards)),
           IconButton(tooltip: 'Ara', icon: const Icon(Icons.search), onPressed: () => setState(() => panel = panel == _Panel.search ? _Panel.none : _Panel.search)),
           IconButton(tooltip: 'Sayfayı çevir', icon: const Icon(Icons.translate), onPressed: _ready ? _translatePage : null),
+          IconButton(
+            tooltip: _cropMode ? 'Kırpmadan çık' : 'Şekil / formül kırp (Vision / Sabitle)',
+            icon: Icon(_cropMode ? Icons.close : Icons.crop_free),
+            onPressed: _ready ? () => setState(() { _cropMode = !_cropMode; _cropStart = null; _cropNow = null; }) : null,
+          ),
+          IconButton(
+            tooltip: _columnMode ? 'Akademik 2 sütun modundan çık' : 'Akademik 2 sütun modu (arXiv)',
+            icon: Icon(_columnMode ? Icons.view_column : Icons.view_column_outlined),
+            onPressed: _ready
+                ? () {
+                    setState(() {
+                      _columnMode = !_columnMode;
+                      _columnQuad = 0;
+                    });
+                    if (_columnMode) _renderColumnQuad();
+                  }
+                : null,
+          ),
+          IconButton(
+            tooltip: _splitRefOpen ? 'Referans bölmesini kapat' : 'Referans bölmesi (bölünmüş görünüm)',
+            icon: Icon(_splitRefOpen ? Icons.vertical_split : Icons.vertical_split_outlined),
+            onPressed: _ready
+                ? () {
+                    setState(() {
+                      _splitRefOpen = !_splitRefOpen;
+                      if (_splitRefOpen) _splitRefPage = page;
+                    });
+                    if (_splitRefOpen) _renderSplitRef();
+                  }
+                : null,
+          ),
           const FocusButton(),
           IconButton(
             tooltip: speech.isActive ? 'Sesli okumayı durdur' : 'Sesli oku',
@@ -531,32 +601,38 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         Expanded(
           child: Stack(children: [
             Positioned.fill(
-              child: ColorFiltered(
-                colorFilter: _invert || theme.isDark
-                    ? const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0])
-                    : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
-                child: PdfViewer.file(
-                  app.library.pdfFile(b).path,
-                  controller: controller,
-                  initialPageNumber: page,
-                  params: PdfViewerParams(
-                    backgroundColor: theme.bg,
-                    onPageChanged: _onPageChanged,
-                    onViewerReady: (doc, c) {
-                      if (mounted) setState(() => _ready = true);
-                      _onLibrary();
-                    },
-                    pagePaintCallbacks: [_paintHighlights, searcher.pageTextMatchPaintCallback],
-                    textSelectionParams: PdfTextSelectionParams(
-                      onTextSelectionChange: (s) {
-                        _selection = s;
-                        if (mounted) setState(() {});
+              child: RepaintBoundary(
+                key: _captureKey,
+                child: ColorFiltered(
+                  colorFilter: _invert || theme.isDark
+                      ? const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0])
+                      : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                  child: PdfViewer.file(
+                    app.library.pdfFile(b).path,
+                    controller: controller,
+                    initialPageNumber: page,
+                    params: PdfViewerParams(
+                      backgroundColor: theme.bg,
+                      onPageChanged: _onPageChanged,
+                      onViewerReady: (doc, c) {
+                        if (mounted) setState(() => _ready = true);
+                        _onLibrary();
                       },
+                      pagePaintCallbacks: [_paintHighlights, searcher.pageTextMatchPaintCallback],
+                      textSelectionParams: PdfTextSelectionParams(
+                        onTextSelectionChange: (s) {
+                          _selection = s;
+                          if (mounted) setState(() {});
+                        },
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
+            if (_columnMode) _columnModeOverlay(theme, total),
+            if (_cropMode) _cropOverlay(),
+            if (_pinnedPng != null) _pinnedCard(),
             if (_selection?.hasSelectedText == true)
               Positioned(
                 top: 8,
@@ -574,6 +650,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
               ),
           ]),
         ),
+        if (_splitRefOpen) ...[const VerticalDivider(width: 1), SizedBox(width: math.min(500, width * 0.44), child: _splitRefPane(theme, total))],
         if (panel != _Panel.none) ...[const VerticalDivider(width: 1), SizedBox(width: math.min(460, width * 0.45), child: _panelBody())],
       ]),
       bottomNavigationBar: BottomAppBar(
@@ -603,6 +680,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         b('Kim/Ne?', Icons.person_search, () => _perform('xray')),
         b('Kart', Icons.badge_outlined, _cardFromSelection),
         b('Eleştir', Icons.psychology_alt_outlined, () => _perform('critique')),
+        b('Örnekle izle', Icons.route_outlined, () => _perform('trace')),
       ]),
     );
   }
@@ -612,7 +690,16 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         _Panel.chat => ChatView(chat: chat, onClose: () => setState(() => panel = _Panel.none)),
         _Panel.contents => _contents(),
         _Panel.search => _search(),
-        _Panel.cards => BookCardsPanel(bookId: book.id, page: page - 1, onUpdate: _updateCards, focusCardId: _focusCard, onClose: () => setState(() => panel = _Panel.none)),
+        _Panel.cards => BookCardsPanel(
+              bookId: book.id,
+              page: page - 1,
+              onUpdate: _updateCards,
+              focusCardId: _focusCard,
+              onJump: (_, pg) {
+                if (pg != null) controller.goToPage(pageNumber: pg + 1);
+              },
+              onClose: () => setState(() => panel = _Panel.none),
+            ),
         _Panel.none => const SizedBox(),
       };
 
@@ -700,6 +787,403 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                   onTap: () => searcher.goToMatchOfIndex(i),
                 ),
             ]),
+          ),
+        ]),
+      );
+
+  Widget _cropOverlay() {
+    final rect = (_cropStart != null && _cropNow != null) ? Rect.fromPoints(_cropStart!, _cropNow!) : null;
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (d) => setState(() {
+          _cropStart = d.localPosition;
+          _cropNow = d.localPosition;
+        }),
+        onPanUpdate: (d) => setState(() => _cropNow = d.localPosition),
+        onPanEnd: (_) async {
+          final r = (_cropStart != null && _cropNow != null) ? Rect.fromPoints(_cropStart!, _cropNow!) : null;
+          setState(() {
+            _cropMode = false;
+            _cropStart = null;
+            _cropNow = null;
+          });
+          if (r == null || r.width < 24 || r.height < 24) return;
+          await _captureAndPrompt(r);
+        },
+        child: Stack(children: [
+          Container(color: Colors.black.withValues(alpha: 0.22)),
+          if (rect != null)
+            Positioned.fromRect(
+              rect: rect,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.deepOrange.withValues(alpha: 0.14),
+                  border: Border.all(color: Colors.deepOrange, width: 2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+            ),
+          Positioned(
+            top: 12,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Material(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(20),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Text('Diyagram veya formülün etrafını sürükleyerek seç', style: TextStyle(color: Colors.white, fontSize: 13)),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _captureAndPrompt(Rect rect) async {
+    try {
+      final boundary = _captureKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      const ratio = 2.0;
+      final full = await boundary.toImage(pixelRatio: ratio);
+      final src = Rect.fromLTWH(
+        (rect.left * ratio).clamp(0, full.width.toDouble()),
+        (rect.top * ratio).clamp(0, full.height.toDouble()),
+        (rect.width * ratio).clamp(1, full.width.toDouble()),
+        (rect.height * ratio).clamp(1, full.height.toDouble()),
+      );
+      final w = math.max(1, src.width.round());
+      final h = math.max(1, src.height.round());
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      canvas.drawImageRect(full, src, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), Paint());
+      final cropped = await rec.endRecording().toImage(w, h);
+      final data = await cropped.toByteData(format: ui.ImageByteFormat.png);
+      full.dispose();
+      cropped.dispose();
+      if (data == null || !mounted) return;
+      final png = data.buffer.asUint8List();
+      await _showVisionDialog(png);
+    } catch (e) {
+      if (mounted) _toast('Görsel kırpılamadı: $e');
+    }
+  }
+
+  Future<void> _showVisionDialog(Uint8List png) async {
+    final custom = TextEditingController();
+    final b64 = base64Encode(png);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Seçili şekil / formül'),
+        content: SizedBox(
+          width: 480,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(png, fit: BoxFit.contain)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: custom,
+              decoration: const InputDecoration(hintText: 'İsteğe bağlı özel soru…', border: OutlineInputBorder(), isDense: true),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, 'pin'), child: const Text('📌 Ekrana sabitle')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'formula'), child: const Text('Formülü çöz')),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: custom,
+            builder: (_, val, __) => FilledButton(
+              onPressed: () => Navigator.pop(ctx, val.text.trim().isNotEmpty ? 'custom' : 'diagram'),
+              child: Text(val.text.trim().isNotEmpty ? 'Soruyu sor' : 'Diyagramı anlat'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action == 'pin') {
+      setState(() {
+        _pinnedPng = png;
+        _pinCollapsed = false;
+      });
+      return;
+    }
+    final smart = _cfg(LLMTier.smart);
+    setState(() => panel = _Panel.ai);
+    ai.start(AIRequest(
+      title: action == 'formula' ? 'Formül çözümü' : 'Diyagram analizi',
+      system: Prompts.technicalSystem,
+      user: Prompts.visionAnalyze(action, book.title, custom: custom.text),
+      config: smart,
+      maxTokens: 2048,
+      imageBase64: b64,
+    ));
+  }
+
+  Widget _pinnedCard() => Positioned(
+        left: _pinOffset.dx,
+        top: _pinOffset.dy,
+        child: GestureDetector(
+          onPanUpdate: (d) => setState(() {
+            _pinOffset = Offset(math.max(4, _pinOffset.dx + d.delta.dx), math.max(4, _pinOffset.dy + d.delta.dy));
+          }),
+          child: Material(
+            elevation: 8,
+            borderRadius: BorderRadius.circular(12),
+            color: const Color(0xF018181C),
+            child: SizedBox(
+              width: _pinCollapsed ? 180 : 340,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(children: [
+                    const Expanded(child: Text('📌 Sabit şekil', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600))),
+                    InkWell(
+                      onTap: () => setState(() => _pinCollapsed = !_pinCollapsed),
+                      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(_pinCollapsed ? '+' : '−', style: const TextStyle(color: Colors.white))),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() => _pinnedPng = null),
+                      child: const Padding(padding: EdgeInsets.symmetric(horizontal: 6), child: Text('✕', style: TextStyle(color: Colors.white))),
+                    ),
+                  ]),
+                ),
+                if (!_pinCollapsed)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_pinnedPng!, fit: BoxFit.contain)),
+                    ),
+                  ),
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  // ---- arXiv / 2 sütunlu akademik makale modu & bölünmüş referans bölmesi ----
+
+  static const _quadLabels = ['Sol Üst', 'Sol Alt', 'Sağ Üst', 'Sağ Alt'];
+
+  Future<ui.Image> _decodePdfImage(PdfImage raw) {
+    final c = Completer<ui.Image>();
+    ui.decodeImageFromPixels(raw.pixels, raw.width, raw.height, ui.PixelFormat.bgra8888, c.complete);
+    return c.future;
+  }
+
+  Future<void> _renderColumnQuad() async {
+    if (!_ready || !_columnMode) return;
+    final key = page * 10 + _columnQuad;
+    if (_columnImgKey == key && _columnImg != null) return;
+    final doc = controller.document;
+    if (page < 1 || page > doc.pages.length) return;
+    final p = doc.pages[page - 1];
+    final fullW = 2000.0;
+    final fullH = math.max(1.0, fullW * p.height / p.width);
+    final q = _columnQuad;
+    final x = q < 2 ? 0 : (fullW * 0.485).round();
+    final w = q < 2 ? (fullW * 0.515).round() : (fullW.round() - x);
+    final y = (q % 2 == 0) ? 0 : (fullH * 0.45).round();
+    final h = (q % 2 == 0) ? (fullH * 0.55).round() : (fullH.round() - y);
+    final raw = await p.render(x: x, y: y, width: w, height: h, fullWidth: fullW, fullHeight: fullH);
+    if (raw == null || !mounted) return;
+    final img = await _decodePdfImage(raw);
+    raw.dispose();
+    if (!mounted) {
+      img.dispose();
+      return;
+    }
+    _columnImg?.dispose();
+    setState(() {
+      _columnImg = img;
+      _columnImgKey = key;
+    });
+  }
+
+  void _stepColumn(int delta) {
+    final total = book.pagesTotal ?? controller.document.pages.length;
+    final next = _columnQuad + delta;
+    if (next >= 0 && next <= 3) {
+      setState(() => _columnQuad = next);
+      _renderColumnQuad();
+    } else if (next > 3 && page < total) {
+      setState(() {
+        _columnQuad = 0;
+        page += 1;
+      });
+      controller.goToPage(pageNumber: page);
+      _renderColumnQuad();
+    } else if (next < 0 && page > 1) {
+      setState(() {
+        _columnQuad = 3;
+        page -= 1;
+      });
+      controller.goToPage(pageNumber: page);
+      _renderColumnQuad();
+    }
+  }
+
+  Widget _columnModeOverlay(ReaderTheme theme, int total) => Positioned.fill(
+        child: Container(
+          color: theme.bg,
+          child: Stack(children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapUp: (d) {
+                  final w = MediaQuery.sizeOf(context).width;
+                  if (d.localPosition.dx < w * 0.25) _stepColumn(-1);
+                  if (d.localPosition.dx > w * 0.75) _stepColumn(1);
+                },
+                child: _columnImg == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 56, 16, 72),
+                        child: Center(
+                          child: ColorFiltered(
+                            colorFilter: _invert || theme.isDark
+                                ? const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0])
+                                : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 820),
+                              child: RawImage(image: _columnImg, fit: BoxFit.fitWidth),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+            Positioned(
+              top: 10,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Material(
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(99),
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text('Sayfa $page / $total · ${_quadLabels[_columnQuad]} (${_columnQuad + 1}/4)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 8),
+                      InkWell(onTap: () => setState(() => _columnMode = false), child: const Icon(Icons.close, size: 18)),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              bottom: 14,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Material(
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(99),
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(onPressed: (_columnQuad > 0 || page > 1) ? () => _stepColumn(-1) : null, icon: const Icon(Icons.chevron_left)),
+                    for (var i = 0; i < 4; i++)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('${i + 1}'),
+                          selected: i == _columnQuad,
+                          onSelected: (_) {
+                            setState(() => _columnQuad = i);
+                            _renderColumnQuad();
+                          },
+                        ),
+                      ),
+                    IconButton(onPressed: (_columnQuad < 3 || page < total) ? () => _stepColumn(1) : null, icon: const Icon(Icons.chevron_right)),
+                  ]),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      );
+
+  Future<void> _renderSplitRef() async {
+    if (!_ready || !_splitRefOpen) return;
+    final doc = controller.document;
+    final pNum = _splitRefPage.clamp(1, doc.pages.length);
+    if (_splitRefImgPage == pNum && _splitRefImg != null) return;
+    final p = doc.pages[pNum - 1];
+    final w = 1200;
+    final h = math.max(1, (w * p.height / p.width).round());
+    final raw = await p.render(fullWidth: w.toDouble(), fullHeight: h.toDouble());
+    if (raw == null || !mounted) return;
+    final img = await _decodePdfImage(raw);
+    raw.dispose();
+    if (!mounted) {
+      img.dispose();
+      return;
+    }
+    _splitRefImg?.dispose();
+    setState(() {
+      _splitRefImg = img;
+      _splitRefImgPage = pNum;
+    });
+  }
+
+  Widget _splitRefPane(ReaderTheme theme, int total) => Material(
+        color: theme.bg,
+        child: Column(children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            child: Row(children: [
+              Expanded(child: Text('Referans · Sayfa $_splitRefPage / $total', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.chevron_left, size: 18),
+                onPressed: _splitRefPage > 1
+                    ? () {
+                        setState(() => _splitRefPage -= 1);
+                        _renderSplitRef();
+                      }
+                    : null,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.chevron_right, size: 18),
+                onPressed: _splitRefPage < total
+                    ? () {
+                        setState(() => _splitRefPage += 1);
+                        _renderSplitRef();
+                      }
+                    : null,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() => _splitRefOpen = false),
+              ),
+            ]),
+          ),
+          Expanded(
+            child: _splitRefImg == null
+                ? const Center(child: CircularProgressIndicator())
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: ColorFiltered(
+                      colorFilter: _invert || theme.isDark
+                          ? const ColorFilter.matrix([-1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0])
+                          : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                      child: RawImage(image: _splitRefImg, fit: BoxFit.fitWidth),
+                    ),
+                  ),
           ),
         ]),
       );

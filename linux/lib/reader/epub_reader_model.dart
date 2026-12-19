@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:webview_cef/webview_cef.dart';
 
@@ -39,7 +39,7 @@ class SelectionInfo {
   const SelectionInfo(this.text, this.paragraph);
 }
 
-enum SelectionAction { highlight, note, explain, grammar, translateParagraph, dictionary, xray, critique, range, known, card }
+enum SelectionAction { highlight, note, explain, grammar, translateParagraph, dictionary, xray, critique, trace, range, known, card }
 
 class FootnoteInfo {
   final String text;
@@ -99,6 +99,7 @@ class EpubReaderModel extends ChangeNotifier {
   bool glossesHidden = false;
   bool isGeneratingInsights = false;
   String? toast, alertMessage;
+  (String code, String context)? pendingCodeConvert;
   Highlight? editing;
   bool editingFocusNote = false;
   FootnoteInfo? footnote;
@@ -124,9 +125,15 @@ class EpubReaderModel extends ChangeNotifier {
   String? _pendingFragment, _pendingHighlightID;
   bool _restored = false;
   String? _lastCss, _lastMode;
-  bool? _appliedBionic, _appliedRuler;
+  bool? _appliedBionic, _appliedRuler, _appliedParaFocus;
+  bool pacerOpen = false;
+  bool pacerRunning = false;
+  bool pacerFromTracker = false;
+  int pacerWpm = 220;
   Completer<void>? _loadWaiter;
   final Map<int, String> _chapterTexts = {};
+  Map<int, int> chapterDensity = {};
+  bool _densityLoaded = false;
   Timer? _toastTimer, _resumeTimer;
   bool _disposed = false;
 
@@ -297,8 +304,8 @@ class EpubReaderModel extends ChangeNotifier {
       _lastCss = css;
       _lastMode = mjs;
       js('if (window.__llmSetStyle) { window.__llmSetStyle(${jsString(css)}); $mjs }');
-      _applyReadingAids();
     }
+    _applyReadingAids();
     notifyListeners();
   }
 
@@ -309,6 +316,7 @@ class EpubReaderModel extends ChangeNotifier {
     if (force) {
       _appliedBionic = null;
       _appliedRuler = null;
+      _appliedParaFocus = null;
     }
     if (_appliedBionic != s.bionic) {
       _appliedBionic = s.bionic;
@@ -318,7 +326,60 @@ class EpubReaderModel extends ChangeNotifier {
       _appliedRuler = s.readingRuler;
       js('window.__llmSetRuler(${s.readingRuler}, ${s.rulerFraction})');
     }
+    if (_appliedParaFocus != s.paragraphFocus) {
+      _appliedParaFocus = s.paragraphFocus;
+      js('if (window.__llmSetParaFocus) window.__llmSetParaFocus(${s.paragraphFocus})');
+    }
+    if (force && pacerOpen && pacerRunning) {
+      js('if (window.__llmSetPacer) window.__llmSetPacer(true, $pacerWpm)');
+    }
   }
+
+  void openPacer() {
+    if (pacerOpen) {
+      closePacer();
+      return;
+    }
+    final saved = app.settings.state.pacerWpm;
+    if (saved > 0) {
+      pacerWpm = saved.clamp(80, 600);
+      pacerFromTracker = false;
+    } else if (app.tracker.hasSpeedData) {
+      pacerWpm = ((app.tracker.wordsPerMinute / 10).round() * 10).clamp(100, 500);
+      pacerFromTracker = true;
+    } else {
+      pacerWpm = 220;
+      pacerFromTracker = false;
+    }
+    pacerOpen = true;
+    pacerRunning = true;
+    js('if (window.__llmSetPacer) window.__llmSetPacer(true, $pacerWpm)');
+    notifyListeners();
+  }
+
+  void togglePacerPlay() {
+    if (!pacerOpen) return;
+    pacerRunning = !pacerRunning;
+    js('if (window.__llmSetPacer) window.__llmSetPacer($pacerRunning, $pacerWpm)');
+    notifyListeners();
+  }
+
+  void adjustPacerWpm(int delta) {
+    pacerWpm = (pacerWpm + delta).clamp(80, 600);
+    pacerFromTracker = false;
+    app.settings.update((s) => s.copyWith(pacerWpm: pacerWpm));
+    js('if (window.__llmSetPacer) window.__llmSetPacer($pacerRunning, $pacerWpm)');
+    notifyListeners();
+  }
+
+  void closePacer() {
+    pacerOpen = false;
+    pacerRunning = false;
+    js('if (window.__llmSetPacer) window.__llmSetPacer(false, $pacerWpm)');
+    notifyListeners();
+  }
+
+  void stepParagraph(int dir) => js('if (window.__llmParaStep) window.__llmParaStep($dir)');
 
   void _handleJs(Map<String, dynamic> m) {
     switch (m['type']) {
@@ -357,6 +418,33 @@ class EpubReaderModel extends ChangeNotifier {
       case 'hlTap':
         final h = app.highlights.byId('${m['id']}');
         if (h != null) setEditing(h);
+      case 'copy':
+        final txt = '${m['text'] ?? ''}';
+        if (txt.isNotEmpty) {
+          Clipboard.setData(ClipboardData(text: txt));
+          showToast('Kod kopyalandı');
+        }
+      case 'codeAnalyze':
+        final code = '${m['code'] ?? ''}';
+        final ctx = '${m['context'] ?? ''}';
+        if (code.isNotEmpty) analyzeCodeBlock(code, ctx);
+      case 'codeConvert':
+        final code = '${m['code'] ?? ''}';
+        final ctx = '${m['context'] ?? ''}';
+        if (code.isNotEmpty) {
+          pendingCodeConvert = (code, ctx);
+          notifyListeners();
+        }
+      case 'pacerEnd':
+        if (pacerOpen && pacerRunning) {
+          if (chapterIndex < pkg.spine.length - 1) {
+            nextChapter();
+          } else {
+            pacerRunning = false;
+            showToast('Kitap sonuna ulaşıldı');
+            notifyListeners();
+          }
+        }
       case 'edge':
         if (m['dir'] == 'next') {
           nextChapter();
@@ -421,6 +509,9 @@ class EpubReaderModel extends ChangeNotifier {
       } else {
         app.tracker.jumped(nb.wordPosition);
       }
+    }
+    if (_restored) {
+      app.focus.onReadingProgress(bookID: bookId, chapterIndex: chapterIndex, atChapterEnd: atChapterEnd);
     }
   }
 
@@ -610,6 +701,12 @@ class EpubReaderModel extends ChangeNotifier {
   }
 
   /// İlk atlamada mevcut yeri saklar; arka arkaya atlamalarda en baştaki yer korunur.
+  void jumpToChapter(int ch) {
+    if (ch < 0 || ch >= pkg.spine.length) return;
+    _markReturnPoint();
+    loadChapter(ch);
+  }
+
   void _markReturnPoint() {
     if (returnPoint == null) _setReturn(ReturnPoint(chapterIndex, scrollFraction));
   }
@@ -755,9 +852,81 @@ class EpubReaderModel extends ChangeNotifier {
           config: smart,
           cacheKey: ResponseCache.key(['critique', smart.cacheID, sel.text, sel.paragraph]),
         ));
+      case SelectionAction.trace:
+        final smart = _cfg(LLMTier.smart);
+        ai.start(AIRequest(
+          title: 'Örnekle izle',
+          system: Prompts.technicalSystem,
+          user: Prompts.trace(sel.text, sel.paragraph, b.title),
+          config: smart,
+          maxTokens: 2048,
+          cacheKey: ResponseCache.key(['trace2', smart.cacheID, sel.text, sel.paragraph]),
+        ));
       default:
         break;
     }
+  }
+
+  /// İçindekiler için bölüm teknik yoğunluğu (<pre>, <table>, <img>, <svg>, <math> sayısı).
+  Future<void> ensureChapterDensity() async {
+    if (_densityLoaded) return;
+    _densityLoaded = true;
+    final re = RegExp(r'<(?:pre|table|img|svg|math)\b', caseSensitive: false);
+    final out = <int, int>{};
+    for (var i = 0; i < pkg.spine.length; i++) {
+      try {
+        final html = await pkg.spine[i].file.readAsString();
+        out[i] = re.allMatches(html).length;
+      } catch (_) {}
+    }
+    if (_disposed) return;
+    chapterDensity = out;
+    notifyListeners();
+  }
+
+  /// Bölümdeki metni düz metin olarak döndürür (bölünmüş referans bölmesi ve önbellek için).
+  Future<String> chapterPlainText(int index) async {
+    if (index < 0 || index >= pkg.spine.length) return '';
+    final cached = _chapterTexts[index];
+    if (cached != null) return cached;
+    try {
+      final t = await HtmlText.extract(pkg.spine[index].file);
+      _chapterTexts[index] = t;
+      return t;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void analyzeCodeBlock(String code, String context) {
+    final smart = _cfg(LLMTier.smart);
+    ai.start(AIRequest(
+      title: 'Kod analizi',
+      system: Prompts.technicalSystem,
+      user: Prompts.codeAnalyze(code, context, book.title),
+      config: smart,
+      maxTokens: 2048,
+      cacheKey: ResponseCache.key(['code2', smart.cacheID, code]),
+    ));
+  }
+
+  void dismissCodeConvert() {
+    pendingCodeConvert = null;
+    notifyListeners();
+  }
+
+  void convertCodeBlock(String code, String context, String targetLang) {
+    pendingCodeConvert = null;
+    notifyListeners();
+    final smart = _cfg(LLMTier.smart);
+    ai.start(AIRequest(
+      title: 'Kod dönüştürme ($targetLang)',
+      system: Prompts.codeConvertSystem,
+      user: Prompts.codeConvert(code, targetLang, context, book.title),
+      config: smart,
+      maxTokens: 2400,
+      cacheKey: ResponseCache.key(['codeconv', smart.cacheID, targetLang, code]),
+    ));
   }
 
   void _translateParagraphAI(String paragraph) {

@@ -38,6 +38,24 @@ class ReaderPage extends StatefulWidget {
 class _ReaderPageState extends State<ReaderPage> {
   late final EpubReaderModel model = EpubReaderModel(context.read<AppState>(), widget.bookId);
   SidePanel panel = SidePanel.none;
+  bool _splitRefOpen = false;
+  int _splitRefChapter = 0;
+  String _splitRefText = '';
+  bool _splitRefLoading = false;
+
+  Future<void> _loadSplitRef(int ch) async {
+    final idx = ch.clamp(0, model.pkg.spine.length - 1);
+    setState(() {
+      _splitRefChapter = idx;
+      _splitRefLoading = true;
+    });
+    final txt = await model.chapterPlainText(idx);
+    if (!mounted) return;
+    setState(() {
+      _splitRefText = txt;
+      _splitRefLoading = false;
+    });
+  }
 
   @override
   void initState() {
@@ -148,6 +166,8 @@ class _ReaderPageState extends State<ReaderPage> {
         final k = e.logicalKey;
         if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) { model.js('window.__llmTurn(1)'); return KeyEventResult.handled; }
         if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) { model.js('window.__llmTurn(-1)'); return KeyEventResult.handled; }
+        if (rs.state.paragraphFocus && k == LogicalKeyboardKey.arrowDown) { model.stepParagraph(1); return KeyEventResult.handled; }
+        if (rs.state.paragraphFocus && k == LogicalKeyboardKey.arrowUp) { model.stepParagraph(-1); return KeyEventResult.handled; }
         return KeyEventResult.ignored;
       },
       child: Scaffold(
@@ -158,7 +178,14 @@ class _ReaderPageState extends State<ReaderPage> {
               foregroundColor: theme.text,
               elevation: 0,
               title: Text(model.chapterTitle(model.chapterIndex), style: const TextStyle(fontSize: 14), overflow: TextOverflow.ellipsis),
-              actions: const [FocusButton(), SizedBox(width: 8)],
+        actions: [
+          FocusButton(
+            bookID: model.bookId,
+            chapterIndex: model.chapterIndex,
+            chapterEstimate: model.book.chapterWords != null ? durationText(context.read<ReadingTracker>().secondsToRead(model.chapterWordsLeft)) : null,
+          ),
+          const SizedBox(width: 8),
+        ],
             )
           : AppBar(
         backgroundColor: theme.bg,
@@ -173,6 +200,15 @@ class _ReaderPageState extends State<ReaderPage> {
             onPressed: model.toggleBookmark,
           ),
           IconButton(tooltip: 'İçindekiler, yer imleri, vurgular', icon: const Icon(Icons.list), onPressed: () => _toggle(SidePanel.contents)),
+          IconButton(
+            tooltip: _splitRefOpen ? 'Referans bölmesini kapat' : 'Referans bölmesi (bölünmüş görünüm)',
+            icon: Icon(_splitRefOpen ? Icons.vertical_split : Icons.vertical_split_outlined),
+            onPressed: () {
+              final next = !_splitRefOpen;
+              setState(() => _splitRefOpen = next);
+              if (next) _loadSplitRef(model.chapterIndex);
+            },
+          ),
           IconButton(tooltip: 'Kitapta ara', icon: const Icon(Icons.search), onPressed: () => _toggle(SidePanel.search)),
           IconButton(
             tooltip: 'Ekranı çevir',
@@ -184,7 +220,16 @@ class _ReaderPageState extends State<ReaderPage> {
             icon: Icon(model.translationsHidden ? Icons.visibility_off : Icons.visibility_outlined),
             onPressed: model.toggleTranslations,
           ),
-          const FocusButton(),
+          FocusButton(
+            bookID: model.bookId,
+            chapterIndex: model.chapterIndex,
+            chapterEstimate: model.book.chapterWords != null ? durationText(context.read<ReadingTracker>().secondsToRead(model.chapterWordsLeft)) : null,
+          ),
+          IconButton(
+            tooltip: model.pacerOpen ? 'Akıllı pacerı kapat' : 'Akıllı pacer (otomatik akış)',
+            icon: Icon(model.pacerOpen ? Icons.slow_motion_video : Icons.play_circle_outline),
+            onPressed: model.openPacer,
+          ),
           IconButton(tooltip: 'Hız okuma', icon: const Icon(Icons.bolt_outlined), onPressed: model.openRsvp),
           IconButton(
             tooltip: model.speech.isActive ? 'Sesli okumayı durdur' : 'Sesli oku',
@@ -196,7 +241,8 @@ class _ReaderPageState extends State<ReaderPage> {
           IconButton(tooltip: 'Görünüm', icon: const Icon(Icons.text_fields), onPressed: () => _toggle(SidePanel.settings)),
         ],
       ),
-      body: Row(children: [
+      body: Stack(children: [
+        Row(children: [
         Expanded(
           child: Stack(children: [
             Positioned.fill(child: WebView(model.web)),
@@ -208,28 +254,61 @@ class _ReaderPageState extends State<ReaderPage> {
                 left: 0,
                 right: 0,
                 child: Center(
-                  child: Material(
-                    elevation: 6,
-                    shape: const StadiumBorder(),
-                    color: Theme.of(context).colorScheme.secondaryContainer,
-                    child: InkWell(
-                      customBorder: const StadiumBorder(),
-                      onTap: () => model.isBookEnd
-                          ? showDialog<void>(context: context, builder: (_) => BookWrapUpDialog(book: model.book))
-                          : model.prepareStudy(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(model.isBookEnd ? Icons.celebration : Icons.school, size: 18),
-                          const SizedBox(width: 8),
-                          Text(model.isBookEnd ? 'Kitabı bitirdin: karneni gör' : 'Bölümü pekiştir', style: const TextStyle(fontWeight: FontWeight.w600)),
-                        ]),
+                  child: Wrap(spacing: 10, alignment: WrapAlignment.center, children: [
+                    Material(
+                      elevation: 6,
+                      shape: const StadiumBorder(),
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      child: InkWell(
+                        customBorder: const StadiumBorder(),
+                        onTap: () {
+                          final cw = model.book.chapterWords;
+                          final nextEst = (cw != null && model.chapterIndex + 1 < cw.length)
+                              ? durationText(context.read<ReadingTracker>().secondsToRead(cw[model.chapterIndex + 1].toDouble()))
+                              : null;
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => ChapterJournalDialog(
+                              bookId: model.bookId,
+                              chapter: model.chapterIndex,
+                              chapterTitle: model.chapterTitle(model.chapterIndex),
+                              nextEstimate: nextEst,
+                            ),
+                          );
+                        },
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.edit_note, size: 18),
+                            SizedBox(width: 6),
+                            Text('Bölüm notu', style: TextStyle(fontWeight: FontWeight.w600)),
+                          ]),
+                        ),
                       ),
                     ),
-                  ),
+                    Material(
+                      elevation: 6,
+                      shape: const StadiumBorder(),
+                      color: Theme.of(context).colorScheme.secondaryContainer,
+                      child: InkWell(
+                        customBorder: const StadiumBorder(),
+                        onTap: () => model.isBookEnd
+                            ? showDialog<void>(context: context, builder: (_) => BookWrapUpDialog(book: model.book))
+                            : model.prepareStudy(),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(model.isBookEnd ? Icons.celebration : Icons.school, size: 18),
+                            const SizedBox(width: 8),
+                            Text(model.isBookEnd ? 'Kitabı bitirdin: karneni gör' : 'Bölümü pekiştir', style: const TextStyle(fontWeight: FontWeight.w600)),
+                          ]),
+                        ),
+                      ),
+                    ),
+                  ]),
                 ),
               ),
-            Positioned(left: 12, right: 12, bottom: 8, child: Column(mainAxisSize: MainAxisSize.min, children: [SpeechBar(speech: model.speech), ..._banners()])),
+            Positioned(left: 12, right: 12, bottom: 8, child: Column(mainAxisSize: MainAxisSize.min, children: [if (model.pacerOpen) _pacerBar(), SpeechBar(speech: model.speech), ..._banners()])),
             if (model.toast != null)
               Positioned(
                 bottom: 70,
@@ -238,15 +317,68 @@ class _ReaderPageState extends State<ReaderPage> {
                 child: Center(child: Material(color: Colors.black87, borderRadius: BorderRadius.circular(20), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(model.toast!, style: const TextStyle(color: Colors.white))))),
               ),
             if (model.glossTap != null) Positioned(left: 24, right: 24, bottom: 70, child: Center(child: _glossCard(model.glossTap!))),
+            if (model.pendingCodeConvert != null)
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: 70,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 440),
+                    child: Material(
+                      elevation: 10,
+                      borderRadius: BorderRadius.circular(14),
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Row(children: [
+                            const Icon(Icons.code, size: 18),
+                            const SizedBox(width: 8),
+                            const Expanded(child: Text('Kodu hangi dile dönüştürelim?', style: TextStyle(fontWeight: FontWeight.w600))),
+                            IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 18), onPressed: model.dismissCodeConvert),
+                          ]),
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 8, runSpacing: 6, children: [
+                            for (final lang in const ['Python / PyTorch', 'Rust', 'C++ (Modern C++20)', 'Go', 'TypeScript'])
+                              ActionChip(
+                                label: Text(lang),
+                                onPressed: () {
+                                  final req = model.pendingCodeConvert!;
+                                  model.convertCodeBlock(req.$1, req.$2, lang);
+                                },
+                              ),
+                          ]),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (model.footnote != null) Positioned(left: 24, right: 24, bottom: 60, child: Center(child: _footnoteCard(model.footnote!))),
           ]),
         ),
+        if (_splitRefOpen && !focusing) ...[
+          const VerticalDivider(width: 1),
+          SizedBox(width: math.min(480.0, width * 0.42), child: _splitRefPane(theme)),
+        ],
         if (panel != SidePanel.none && !focusing) ...[
           const VerticalDivider(width: 1),
           SizedBox(width: panelWidth, child: _panelBody()),
         ],
       ]),
-      bottomNavigationBar: focusing ? null : _bottomBar(book, theme),
+        if (rs.state.warmth > 0.001)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Container(
+                color: const Color(0xFFFF9E40).withValues(alpha: (0.06 + rs.state.warmth * 0.24).clamp(0.0, 0.35)),
+              ),
+            ),
+          ),
+      ]),
+      bottomNavigationBar: focusing
+          ? _zenProgressBar(book, theme)
+          : (rs.state.hideProgress ? _zenProgressBar(book, theme) : _bottomBar(book, theme)),
       // Vurgu düzenleyici
       floatingActionButton: null,
     ).wrapEditor(model, context),
@@ -305,6 +437,62 @@ class _ReaderPageState extends State<ReaderPage> {
         ],
       );
 
+  Widget _splitRefPane(ReaderTheme theme) => Material(
+        color: theme.bg,
+        child: Column(children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: theme.text.withValues(alpha: 0.06),
+            child: Row(children: [
+              Expanded(
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    isExpanded: true,
+                    isDense: true,
+                    value: _splitRefChapter.clamp(0, math.max(0, model.pkg.spine.length - 1)),
+                    dropdownColor: theme.bg,
+                    style: TextStyle(color: theme.text, fontSize: 13, fontWeight: FontWeight.w600),
+                    items: [
+                      for (var i = 0; i < model.pkg.spine.length; i++)
+                        DropdownMenuItem(value: i, child: Text(model.chapterTitle(i), overflow: TextOverflow.ellipsis)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _loadSplitRef(v);
+                    },
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.chevron_left, size: 18, color: theme.text),
+                onPressed: _splitRefChapter > 0 ? () => _loadSplitRef(_splitRefChapter - 1) : null,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.chevron_right, size: 18, color: theme.text),
+                onPressed: _splitRefChapter < model.pkg.spine.length - 1 ? () => _loadSplitRef(_splitRefChapter + 1) : null,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.close, size: 18, color: theme.text),
+                onPressed: () => setState(() => _splitRefOpen = false),
+              ),
+            ]),
+          ),
+          Expanded(
+            child: _splitRefLoading
+                ? const Center(child: CircularProgressIndicator())
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: SelectableText(
+                      _splitRefText.isEmpty ? 'Bu bölümde metin bulunamadı.' : _splitRefText,
+                      style: TextStyle(color: theme.text, fontSize: 14, height: 1.55),
+                    ),
+                  ),
+          ),
+        ]),
+      );
+
   Widget _panelBody() => switch (panel) {
         SidePanel.ai => AIPanel(ai: model.ai),
         SidePanel.chat => ChatView(chat: model.chat, onClose: _closePanel),
@@ -313,7 +501,19 @@ class _ReaderPageState extends State<ReaderPage> {
         SidePanel.contents => ContentsPanel(model: model, onClose: _closePanel),
         SidePanel.search => SearchPanel(model: model, onClose: _closePanel),
         SidePanel.settings => ReaderSettingsPanel(onClose: _closePanel),
-        SidePanel.cards => BookCardsPanel(bookId: model.bookId, chapter: model.chapterIndex, onUpdate: model.updateBookCards, focusCardId: model.focusCardId, onClose: () { model.closeCards(); _closePanel(); }),
+        SidePanel.cards => BookCardsPanel(
+              bookId: model.bookId,
+              chapter: model.chapterIndex,
+              onUpdate: model.updateBookCards,
+              focusCardId: model.focusCardId,
+              onJump: (ch, _) {
+                if (ch != null) model.jumpToChapter(ch);
+              },
+              onClose: () {
+                model.closeCards();
+                _closePanel();
+              },
+            ),
         SidePanel.relation => RelationMapPanel(app: model.app, bookTitle: model.book.title, contextProvider: model.buildChatContext, onClose: _closePanel),
         SidePanel.none => const SizedBox(),
       };
@@ -340,6 +540,7 @@ class _ReaderPageState extends State<ReaderPage> {
           b('Kim/Ne?', Icons.person_search, SelectionAction.xray),
           b('Kart', Icons.badge_outlined, SelectionAction.card),
           b('Eleştir', Icons.psychology_alt_outlined, SelectionAction.critique),
+          b('Örnekle izle', Icons.route_outlined, SelectionAction.trace),
           if (model.app.settings.state.learnMode) b('Biliyorum', Icons.done_all, SelectionAction.known),
           b(model.rangeAnchor == null ? 'Buradan başla' : 'Burada bitir', Icons.flag_outlined, SelectionAction.range),
         ]),
@@ -423,6 +624,46 @@ class _ReaderPageState extends State<ReaderPage> {
               ]),
             ]),
           ),
+        ),
+      );
+
+  Widget _pacerBar() => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Material(
+          elevation: 6,
+          shape: const StadiumBorder(),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(
+                tooltip: model.pacerRunning ? 'Duraklat' : 'Devam et',
+                icon: Icon(model.pacerRunning ? Icons.pause : Icons.play_arrow),
+                onPressed: model.togglePacerPlay,
+              ),
+              IconButton(tooltip: 'Yavaşlat', icon: const Icon(Icons.remove, size: 18), onPressed: () => model.adjustPacerWpm(-20)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '${model.pacerWpm} WPM${model.pacerFromTracker ? ' · hızın' : ''}',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
+                ),
+              ),
+              IconButton(tooltip: 'Hızlandır', icon: const Icon(Icons.add, size: 18), onPressed: () => model.adjustPacerWpm(20)),
+              IconButton(tooltip: 'Kapat', icon: const Icon(Icons.close, size: 18), onPressed: model.closePacer),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _zenProgressBar(book, ReaderTheme theme) => Container(
+        height: 3,
+        color: theme.bg,
+        child: LinearProgressIndicator(
+          value: (book.progress as num).toDouble().clamp(0.0, 1.0),
+          minHeight: 3,
+          backgroundColor: theme.text.withValues(alpha: 0.08),
+          valueColor: AlwaysStoppedAnimation<Color>(theme.text.withValues(alpha: 0.28)),
         ),
       );
 

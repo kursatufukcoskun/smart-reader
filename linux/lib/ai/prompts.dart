@@ -10,6 +10,13 @@ class Prompts {
       'You are a language assistant sitting next to a reader of foreign-language books. The reader\'s language is $lang. '
       'ALWAYS answer in $lang (including any section labels); keep source-language terms in their original form. '
       'Do not use headings (#), tables or code blocks; only **bold**, *italic* and "• " bullets at the line start. '
+      r'If you write math formulas, wrap them in $...$ (inline) or $$...$$ (display block); never output bare LaTeX commands outside $. '
+      'No filler introduction or closing sentence; go straight to the content.';
+
+  static String get technicalSystem =>
+      'You are a senior AI, operating systems, and computer architecture tutor helping a technical reader. '
+      'ALWAYS answer in $lang (including section headings); keep technical terms in their original form. '
+      r'Format answers cleanly in Markdown: use ### headings, **bold**, "• " bullets, compact Markdown tables for step-by-step trace tables, fenced code blocks when helpful, and clean LaTeX math wrapped in $...$ (inline) or $$...$$ on its own lines (display block). Never emit bare LaTeX commands outside $ delimiters. '
       'No filler introduction or closing sentence; go straight to the content.';
 
   static String get translatorSystem => translatorSystemFor(LanguageState.target);
@@ -42,6 +49,82 @@ Aşağıdaki pasajı eleştirel okumak istiyorum. Kısa ve net yaz:
 
 Pasaj: "$passage"
 Bağlam paragrafı: $paragraph''';
+
+  /// Teknik pasaj/algoritma/mekanizma için küçük somut örnekle adım adım izleme (trace).
+  static String trace(String passage, String paragraph, String bookTitle) => '''
+Kitap: $bookTitle
+Aşağıdaki teknik kavramı, algoritmayı veya mekanizmayı **küçük somut bir örnekle adım adım izle (trace)** ($lang dilinde):
+• **Özet:** Ne yaptığını 1-2 cümlede net özetle.
+• **Somut örnek & adım adım izleme:** Çok küçük ve somut bir veriyle (ör. 4 elemanlı dizi, 2x2 matris, 8/32-bit adres, 3-4 adımlık durum geçişi) her adımı tek tek göster.
+• **Maliyet & donanım/sistem etkisi:** Zaman/bellek karmaşıklığı veya donanım etkisi (önbellek, bellek erişimi, paralellik, gecikme — uygunsa).
+• **Kritik uç durum / tuzak:** Gözden kaçan en önemli detay.
+
+Seçim: "$passage"
+Bağlam: $paragraph''';
+
+  /// Kod bloğu analizi: özet, adım adım izleme, karmaşıklık ve tuzaklar.
+  static String codeAnalyze(String code, String context, String bookTitle) => '''
+Kitap: $bookTitle
+Aşağıdaki kod bloğunu teknik okur için $lang dilinde çözümle:
+• **Ne yapar:** Tek cümlede temel amaç.
+• **Adım adım yürütme (trace):** Küçük bir girdiyle satır/aşama bazında akışı göster.
+• **Karmaşıklık ve donanım maliyeti:** Zaman/bellek (Big-O) ve varsa bellek yerleşimi / paralellik / sistem etkisi.
+• **Dikkat edilecek ince nokta:** Olası sınır durumu, eşzamanlılık veya performans tuzağı.
+
+Kod:
+$code${context.isEmpty ? '' : '\n\nÇevreleyen bağlam:\n$context'}''';
+
+  /// Kod dönüştürme için sistem istemi (temiz, çalıştırılabilir kod çıktısına izin verir).
+  static String get codeConvertSystem =>
+      'You are a senior systems and ML engineer assisting a technical reader. Answer in $lang. '
+      'Produce clean, idiomatic, runnable code with concise inline comments in $lang, followed by 2-3 short "• " bullets on key idioms, edge cases, or performance trade-offs. '
+      'No filler intro or outro.';
+
+  /// Sözde kodu veya bir kod bloğunu hedef programlama diline dönüştürür.
+  static String codeConvert(String code, String targetLang, String context, String bookTitle) => '''
+Kitap: $bookTitle
+Hedef dil: $targetLang
+Aşağıdaki kod bloğunu / sözde kodu (pseudocode) temiz, çalıştırılabilir ve idiomatik **$targetLang** koduna dönüştür:
+• Mümkünse dış bağımlılıkları en azda tut (PyTorch istendiyse `torch` kullan).
+• Kritik satırlara kısa $lang yorum ekle.
+• Kodun altına 2-3 kısa maddeyle (•) hedef dildeki önemli farkları veya bellek/performans notunu yaz.
+
+Kaynak kod:
+$code${context.isEmpty ? '' : '\n\nÇevreleyen bağlam:\n$context'}''';
+
+  /// Feynman modu: okurun kendi cümleleriyle yazdığı açıklamayı teknik doğruluk açısından değerlendirir.
+  static String feynmanGrade(String question, String userAnswer, String chapterContext) => '''
+Okur aşağıdaki teknik soruyu Feynman yöntemiyle kendi cümleleriyle yanıtladı. Yanıtı $lang dilinde kısa, dürüst ve yapıcı biçimde değerlendir:
+• **Kavrama puanı:** X / 5
+• **Doğru yakaladıkların:** 1-3 kısa madde.
+• **Eksik veya düzeltilmesi gereken nüanslar:** Teknik açıdan eksik, muğlak ya da yanlış kalan noktalar.
+• **Tekrar kartı için 1 cümlelik net tanım:** (Varsa eksiği kapatacak en özlü cümle.)
+
+Soru: $question
+Okurun açıklaması: $userAnswer
+
+<bolum_baglami>
+${chapterContext.length > 18000 ? chapterContext.substring(0, 18000) : chapterContext}
+</bolum_baglami>''';
+
+  /// PDF'ten kırpılan diyagram / formül / şema görseli için Vision istemi.
+  static String visionAnalyze(String mode, String bookTitle, {String custom = ''}) {
+    final task = switch (mode) {
+      'formula' =>
+        'Bu görseldeki matematiksel formülü / denklemi $lang dilinde çözümle:\n'
+            '• Her sembolün ve terimin ne anlama geldiğini listele.\n'
+            '• Sezgisel olarak ne ölçtüğünü / neden böyle kurulduğunu anlat.\n'
+            '• Küçük somut sayılarla 1 adımlık elle hesap örneği göster.',
+      'custom' when custom.trim().isNotEmpty =>
+        'Okurun bu görsel hakkındaki sorusunu $lang dilinde net ve teknik doğrulukla yanıtla:\n${custom.trim()}',
+      _ =>
+        'Bu teknik diyagramı / şemayı / tabloyu $lang dilinde adım adım anlat:\n'
+            '• Görselin genel amacı nedir?\n'
+            '• Bileşenler ve aralarındaki veri / kontrol akışı nasıl işliyor? (sırayla maddeler)\n'
+            '• Okurun aklında tutması gereken en kritik çıkarım veya darboğaz nedir?',
+    };
+    return 'Kitap: $bookTitle\n$task';
+  }
 
   static String flashcard(String quote, String note, String bookTitle) => '''
 Kitap: $bookTitle
@@ -207,12 +290,12 @@ Aşağıda "$bookTitle" kitabının, okurun şu ana kadar okuduğu kısmı var.
 $context
 </kitap>
 ${existing.isEmpty ? '' : '\nOkurun zaten sahip olduğu kartlar (aynı varlıkla ilgili yeni bilgi varsa AYNI adla yeniden yaz ve özeti güncelle):\n$existing\n'}
-Metne dayanarak okurun hatırlaması gereken en önemli varlıklar için bilgi kartları çıkar: kişiler/karakterler, önemli yerler, kavramlar/terimler, gruplar/kurumlar.
+Metne dayanarak okurun hatırlaması gereken en önemli varlıklar için bilgi kartları çıkar: kişiler/karakterler, önemli yerler, teknik kavramlar/algoritmalar/kısaltmalar/mimari bileşenler (kind: "concept"), gruplar/kurumlar.
 Kurallar:
 • En çok 20 kart; yalnızca metinde gerçekten önemli rol oynayanlar.
-• "summary": o varlığın okunan kısma göre kim/ne olduğunu 1-3 cümleyle $lang dilinde anlat. SPOILER VERME: metinde henüz olmayan hiçbir şeyi ima etme.
+• "summary": o varlığın/kavramın okunan kısma göre ne olduğunu 1-3 cümleyle $lang dilinde anlat. Teknik bir kavramsa hangi ön koşul veya ilgili kavramlarla bağlantılı olduğunu kısaca ekle. SPOILER VERME: metinde henüz olmayan hiçbir şeyi ima etme.
 • "kind": person, place, concept, org veya other.
-• "aliases": metinde geçen diğer adlar/lakaplar (yoksa boş dizi).
+• "aliases": metinde geçen diğer adlar, kısaltmalar veya tam açılımlar (ör. ["TLB", "Translation Lookaside Buffer"]; yoksa boş dizi).
 Yalnızca JSON döndür, başka bir şey yazma:
 {"cards":[{"name":"...","kind":"person","aliases":["..."],"summary":"..."}]}''';
 

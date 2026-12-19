@@ -264,9 +264,11 @@ private fun ChatBubble(message: ChatModel.Message, canSave: Boolean, onSaveNote:
                     }
                 } else {
                     Column {
-                        SelectionContainer {
-                            Text(parseInlineMarkdown(message.text), fontSize = 15.sp, lineHeight = 22.sp)
-                        }
+                        com.kursat.reader.ui.shared.RichMarkdownText(
+                            text = message.text,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp
+                        )
                         if (canSave) {
                             TextButton(
                                 onClick = { onSaveNote(message.text); saved = true },

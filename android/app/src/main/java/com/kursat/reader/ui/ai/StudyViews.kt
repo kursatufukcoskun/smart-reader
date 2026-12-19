@@ -1,6 +1,7 @@
 package com.kursat.reader.ui.ai
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -92,10 +93,11 @@ fun ChapterStudySheet(
             val currentData = data
             when {
                 currentData != null -> {
-                    TabRow(selectedTabIndex = tab) {
-                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Özet & Kavramlar") })
+                    ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
+                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Özet") })
                         Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Quiz (${currentData.quiz.size})") })
                         Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Kartlar (${currentData.qa.size})") })
+                        Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Feynman") })
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -103,6 +105,7 @@ fun ChapterStudySheet(
                             0 -> StudyOverviewTab(currentData, addCards, addInsights)
                             1 -> StudyQuizTab(currentData.quiz, addCards)
                             2 -> StudyQATab(currentData.qa, addCards)
+                            3 -> StudyFeynmanTab(model, currentData, addCards)
                         }
                     }
                 }
@@ -565,6 +568,119 @@ fun HardWordsSheet(
                                 Text("Tekrar Dene")
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyFeynmanTab(
+    model: ChapterStudyModel,
+    data: StudyData,
+    addCards: (List<Pair<String, String>>) -> Int
+) {
+    val prompts = remember(data) {
+        buildList {
+            data.concepts.take(4).forEach { add("${it.term} kavramını 3 cümlede kendi kelimelerinle açıkla.") }
+            data.qa.take(3).forEach { add(it.question) }
+            if (isEmpty()) add("Bu bölümün ana mekanizmasını kendi kelimelerinle özetle.")
+        }
+    }
+    var selected by remember { mutableIntStateOf(0) }
+    var answer by remember { mutableStateOf("") }
+    var grading by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var addedCard by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Feynman Modu — Kendi Cümlelerinle Anlat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Bir kavram veya soru seç, kitaba bakmadan kendi kelimelerinle açıkla. Yapay zekâ eksik veya yanlış teknik nüansları yakalasın.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            prompts.indices.forEach { i ->
+                FilterChip(
+                    selected = selected == i,
+                    onClick = {
+                        selected = i
+                        feedback = null
+                        error = null
+                        addedCard = false
+                    },
+                    label = { Text("Soru ${i + 1}") }
+                )
+            }
+        }
+        Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+            Text(prompts[selected], fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(14.dp))
+        }
+        OutlinedTextField(
+            value = answer,
+            onValueChange = { answer = it },
+            placeholder = { Text("Kendi cümlelerinle açıkla (2-4 cümle)…") },
+            minLines = 4,
+            maxLines = 8,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            onClick = {
+                val trimmed = answer.trim()
+                if (trimmed.isEmpty() || grading) return@Button
+                scope.launch {
+                    grading = true
+                    error = null
+                    feedback = null
+                    addedCard = false
+                    try {
+                        feedback = model.gradeFeynman(prompts[selected], trimmed)
+                    } catch (e: Exception) {
+                        error = e.message ?: "Değerlendirme başarısız"
+                    } finally {
+                        grading = false
+                    }
+                }
+            },
+            enabled = !grading && answer.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (grading) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                Spacer(Modifier.width(8.dp))
+                Text("Değerlendiriliyor…")
+            } else {
+                Text("Açıklamamı değerlendir")
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        feedback?.let { fb ->
+            Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.kursat.reader.ui.shared.RichMarkdownText(text = fb)
+                    OutlinedButton(
+                        onClick = {
+                            addCards(listOf(prompts[selected] to fb))
+                            addedCard = true
+                        },
+                        enabled = !addedCard
+                    ) {
+                        Text(if (addedCard) "Tekrar kartına eklendi ✓" else "Eksikleri tekrar kartına ekle")
                     }
                 }
             }

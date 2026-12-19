@@ -28,6 +28,7 @@ class _LibraryViewState extends State<LibraryView> {
   _Filter _filter = _Filter.all;
   String? _tag;
   String? _collection;
+  int? _timeBudgetMin; // 10, 20, 45 dk — "Ne kadar vaktin var?"
   bool _bySeries = false;
   bool _importing = false;
 
@@ -65,7 +66,15 @@ class _LibraryViewState extends State<LibraryView> {
     }
   }
 
-  bool _matches(Book b) {
+  double? _nextChapterMinutes(Book b, ReadingTracker tracker) {
+    final cw = b.chapterWords;
+    if (cw == null || cw.isEmpty || b.isFinished) return null;
+    final idx = b.position.clamp(0, cw.length - 1);
+    final remWords = cw[idx] * (1.0 - b.scrollFraction.clamp(0.0, 0.95));
+    return tracker.secondsToRead(remWords) / 60.0;
+  }
+
+  bool _matches(Book b, ReadingTracker tracker) {
     final q = _query.trim().toLowerCase();
     if (q.isNotEmpty &&
         !(b.title.toLowerCase().contains(q) ||
@@ -86,6 +95,10 @@ class _LibraryViewState extends State<LibraryView> {
     }
     if (_tag != null && !(b.tags ?? const []).contains(_tag)) return false;
     if (_collection != null && !(b.collections ?? const []).contains(_collection)) return false;
+    if (_timeBudgetMin != null) {
+      final mins = _nextChapterMinutes(b, tracker);
+      if (mins == null || mins > _timeBudgetMin! * 1.25) return false;
+    }
     return true;
   }
 
@@ -94,7 +107,14 @@ class _LibraryViewState extends State<LibraryView> {
     final lib = context.watch<LibraryStore>();
     final settings = context.watch<ReaderSettings>();
     final tracker = context.watch<ReadingTracker>();
-    final books = lib.sorted.where(_matches).toList();
+    final books = lib.sorted.where((b) => _matches(b, tracker)).toList();
+    if (_timeBudgetMin != null) {
+      books.sort((a, b) {
+        final am = (_nextChapterMinutes(a, tracker) ?? 999) - _timeBudgetMin!;
+        final bm = (_nextChapterMinutes(b, tracker) ?? 999) - _timeBudgetMin!;
+        return am.abs().compareTo(bm.abs());
+      });
+    }
     final tags = lib.allTags;
     if (_tag != null && !tags.contains(_tag)) _tag = null;
     final collections = lib.allCollections;
@@ -176,6 +196,20 @@ class _LibraryViewState extends State<LibraryView> {
                         label: Text(t),
                         selected: _tag == t,
                         onSelected: (_) => setState(() => _tag = _tag == t ? null : t),
+                      ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.schedule, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 4),
+                      Text('Vaktim var:', style: Theme.of(context).textTheme.labelMedium),
+                    ]),
+                    for (final m in const [10, 20, 45])
+                      FilterChip(
+                        label: Text('~$m dk'),
+                        selected: _timeBudgetMin == m,
+                        onSelected: (_) => setState(() => _timeBudgetMin = _timeBudgetMin == m ? null : m),
                       ),
                   ]),
                   if (collections.isNotEmpty) ...[

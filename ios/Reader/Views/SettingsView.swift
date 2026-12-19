@@ -152,6 +152,7 @@ struct LanguageSettingsSection: View {
                 ForEach(TTSEngine.allCases) { Text($0.title).tag($0) }
             }
             Toggle("Çeviriyi sayfada da göster", isOn: $settings.ttsShowInPage)
+            Toggle("Teknik filtre (kod ve atıfları atla)", isOn: $settings.ttsTechFilter)
             if settings.ttsEngine == .gemini {
                 Picker("Gemini sesi", selection: $settings.geminiVoice) {
                     ForEach(Self.voices, id: \.self) { Text($0).tag($0) }

@@ -1,4 +1,7 @@
 import '../core/iso_date.dart';
+import 'book.dart';
+import 'highlight.dart';
+import 'journal.dart';
 import 'synced_store.dart';
 
 enum CardKind {
@@ -142,4 +145,100 @@ class BookCardStore extends SyncedStore<BookCard> {
     update(merged);
     return merged;
   }
+
+  /// Bu kartın diğer kitaplardaki kartlar, vurgular ve okuma günlüğüyle eşleşmeleri.
+  List<CrossBookMatch> crossBookMatches(
+    BookCard card, {
+    required List<Book> books,
+    required List<Highlight> highlights,
+    required List<JournalEntry> journal,
+  }) {
+    final titles = {for (final b in books) b.id.toUpperCase(): b.title};
+    final selfKey = card.bookID.toUpperCase();
+    final terms = [card.name, ...card.aliases].map(BookCard.norm).where((t) => t.isNotEmpty).toSet();
+    final longTerms = terms.where((t) => t.length >= 3).toList();
+    final out = <CrossBookMatch>[];
+
+    for (final other in items) {
+      if (other.bookID.toUpperCase() == selfKey) continue;
+      if (terms.any((t) => other.matches(t))) {
+        out.add(CrossBookMatch(
+          bookTitle: titles[other.bookID.toUpperCase()] ?? 'Diğer kitap',
+          sourceKind: 'Kart',
+          snippet: other.summary.isEmpty ? other.name : other.summary,
+        ));
+      }
+    }
+    if (longTerms.isNotEmpty) {
+      bool containsTerm(String raw) {
+        final n = ' ${BookCard.norm(raw)} ';
+        return longTerms.any((t) => n.contains(' $t '));
+      }
+
+      for (final h in highlights) {
+        if (out.length >= 8) break;
+        if (h.bookID.toUpperCase() == selfKey || h.isInsight) continue;
+        if (containsTerm(h.text) || containsTerm(h.note)) {
+          out.add(CrossBookMatch(
+            bookTitle: titles[h.bookID.toUpperCase()] ?? 'Diğer kitap',
+            sourceKind: 'Vurgu',
+            snippet: h.note.isNotEmpty ? '${h.text} — ${h.note}' : h.text,
+          ));
+        }
+      }
+      for (final j in journal) {
+        if (out.length >= 10) break;
+        if (j.bookID.toUpperCase() == selfKey || j.note.isEmpty) continue;
+        if (containsTerm(j.note)) {
+          out.add(CrossBookMatch(
+            bookTitle: titles[j.bookID.toUpperCase()] ?? 'Diğer kitap',
+            sourceKind: 'Günlük',
+            snippet: '${j.chapterTitle}: ${j.note}',
+          ));
+        }
+      }
+    }
+    return out;
+  }
+
+  /// En az 2 farklı kitapta ortak geçen kavramlar (kitaplar arası bilgi ağı).
+  List<SharedConcept> sharedConcepts(List<Book> books) {
+    final titles = {for (final b in books) b.id.toUpperCase(): b.title};
+    final groups = <String, List<BookCard>>{};
+    for (final c in items) {
+      final key = BookCard.norm(c.name);
+      if (key.isEmpty) continue;
+      groups.putIfAbsent(key, () => []).add(c);
+    }
+    final out = <SharedConcept>[];
+    for (final entry in groups.entries) {
+      final byBook = <String, BookCard>{};
+      for (final c in entry.value) {
+        byBook.putIfAbsent(c.bookID.toUpperCase(), () => c);
+      }
+      if (byBook.length < 2) continue;
+      final first = byBook.values.first;
+      out.add(SharedConcept(
+        name: first.name,
+        kind: first.kind,
+        mentions: [
+          for (final e in byBook.entries) (titles[e.key] ?? 'Kitap', e.value.summary),
+        ],
+      ));
+    }
+    out.sort((a, b) => b.mentions.length.compareTo(a.mentions.length));
+    return out;
+  }
+}
+
+class CrossBookMatch {
+  final String bookTitle, sourceKind, snippet;
+  const CrossBookMatch({required this.bookTitle, required this.sourceKind, required this.snippet});
+}
+
+class SharedConcept {
+  final String name;
+  final CardKind kind;
+  final List<(String bookTitle, String summary)> mentions;
+  const SharedConcept({required this.name, required this.kind, required this.mentions});
 }

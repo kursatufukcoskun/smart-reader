@@ -78,16 +78,25 @@ enum ClaudeClient {
         return String(body.prefix(300))
     }
 
-    /// Metni parça parça (streaming) döndürür.
-    static func stream(model: String, system: String, user: String, maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
-        stream(model: model, system: system, messages: [["role": "user", "content": user]], maxTokens: maxTokens)
+    /// Metni (ve isteğe bağlı base64 görseli) parça parça (streaming) döndürür.
+    static func stream(model: String, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = nil, imageMime: String = "image/png") -> AsyncThrowingStream<String, Error> {
+        let content: Any
+        if let img = imageBase64 {
+            content = [
+                ["type": "image", "source": ["type": "base64", "media_type": imageMime, "data": img]],
+                ["type": "text", "text": user],
+            ]
+        } else {
+            content = user
+        }
+        return stream(model: model, system: system, messages: [["role": "user", "content": content]], maxTokens: maxTokens)
     }
 
     /// Çok turlu sohbet: kitap metni ilk kullanıcı mesajında, önbelleğe alınabilir blok olarak gider.
     static func streamChat(model: String, system: String, context: String, turns: [ChatTurn], maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
         var messages: [[String: Any]] = []
         for (i, t) in turns.enumerated() {
-            if t.role == .user, i == 0 {
+            if t.role == .user, i == 0, !context.isEmpty {
                 messages.append(["role": "user", "content": [
                     ["type": "text", "text": context, "cache_control": ["type": "ephemeral"]],
                     ["type": "text", "text": t.text],

@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
 fun colorFromHex(hex: String): Color {
@@ -27,57 +29,75 @@ fun colorFromHex(hex: String): Color {
 @Serializable
 enum class ReaderTheme {
     @SerialName("light") light,
+    @SerialName("cream") cream,
     @SerialName("sepia") sepia,
+    @SerialName("eink") eink,
+    @SerialName("slate") slate,
+    @SerialName("forest") forest,
     @SerialName("dark") dark,
-    @SerialName("black") black,
-    @SerialName("eink") eink;
+    @SerialName("black") black;
 
     val title: String
         get() = when (this) {
             light -> "Açık"
+            cream -> "Krem"
             sepia -> "Sepya"
+            eink -> "E-ink"
+            slate -> "Kurşun"
+            forest -> "Orman"
             dark -> "Koyu"
             black -> "Siyah"
-            eink -> "E-ink"
         }
 
     val bgHex: String
         get() = when (this) {
             light -> "#FFFFFF"
+            cream -> "#FBF8F1"
             sepia -> "#F4ECD8"
+            eink -> "#E8E7E2"
+            slate -> "#25282E"
+            forest -> "#1A2420"
             dark -> "#1C1C1E"
             black -> "#000000"
-            eink -> "#E8E7E2"
         }
 
     val textHex: String
         get() = when (this) {
             light -> "#1A1A1A"
+            cream -> "#2A2520"
             sepia -> "#3B2F1E"
+            eink -> "#161616"
+            slate -> "#CFD4DC"
+            forest -> "#CFE0D5"
             dark -> "#D8D8DA"
             black -> "#B8B8BC"
-            eink -> "#161616"
         }
 
     val linkHex: String
         get() = when (this) {
             light -> "#0A66C2"
+            cream -> "#7C5329"
             sepia -> "#8A4B08"
+            eink -> "#000000"
+            slate -> "#8AB4F8"
+            forest -> "#7EC8A4"
             dark -> "#7DB7FF"
             black -> "#6AA8F5"
-            eink -> "#000000"
         }
 
     val translationHex: String
         get() = when (this) {
             light -> "#9A3412"
+            cream -> "#8B4513"
             sepia -> "#7C2D12"
+            eink -> "#2E2E2E"
+            slate -> "#F5B971"
+            forest -> "#E9C46A"
             dark -> "#FDBA74"
             black -> "#FDBA74"
-            eink -> "#2E2E2E"
         }
 
-    val isDark: Boolean get() = this == dark || this == black
+    val isDark: Boolean get() = this == dark || this == black || this == slate || this == forest
     val isEink: Boolean get() = this == eink
     val color: Color get() = colorFromHex(bgHex)
     val textColor: Color get() = colorFromHex(textHex)
@@ -282,7 +302,9 @@ data class ReaderSettingsState(
     val bionic: Boolean = false,
     /** Satır odaklayıcı: ekranda yalnızca okunan şerit parlak kalır (yalnızca EPUB). */
     val readingRuler: Boolean = false,
+    val paragraphFocus: Boolean = false,
     val rulerFraction: Double = 0.42,
+    val pacerWpm: Int = 0,
     val glossLevel: GlossLevel = GlossLevel.normal,
     val textAlign: TextAlignMode = TextAlignMode.book,
     val hyphenation: HyphenMode = HyphenMode.book,
@@ -290,6 +312,15 @@ data class ReaderSettingsState(
     val fontScale: Double = 1.1,
     val lineHeight: Double = 1.55,
     val margin: Double = 8.0,
+    val maxWidthCh: Int = 0,
+    val fontWeight: Int = 400,
+    val paragraphSpacing: Double = 0.9,
+    val paragraphIndent: Double = 0.0,
+    val letterSpacing: Double = 0.0,
+    val paperTexture: Boolean = false,
+    val hideProgress: Boolean = false,
+    val edgeBrightness: Boolean = true,
+    val activeProfile: String = "",
     val provider: LLMProvider = LLMProvider.claude,
     val fastModel: String = "claude-haiku-5-5",
     val smartModel: String = "claude-sonnet-5-5",
@@ -323,6 +354,8 @@ data class ReaderSettingsState(
     val ttsBudgetUSD: Double = 10.0,
     /** Çevrilerek okunan paragrafın çevirisini sayfaya da ekle (sayfa düzenini kaydırır, varsayılan kapalı) */
     val ttsShowInPage: Boolean = false,
+    /** Teknik filtre: sesli okumada kod bloklarını, URL'leri ve akademik atıfları ([12], (Vaswani et al., 2017)) atla */
+    val ttsTechFilter: Boolean = false,
     /** Hız okuma (RSVP) hızı, kelime/dk */
     val rsvpWpm: Int = 300,
     /** Dil öğrenme modu: ipuçları ve zor kelimeler seviyeye (CEFR) göre seçilir; bilinen kelimeler elenir. */
@@ -366,17 +399,57 @@ data class ReaderSettingsState(
                 "body { -webkit-hyphens: ${if (hyphenation == HyphenMode.on) "auto" else "none"} !important; hyphens: ${if (hyphenation == HyphenMode.on) "auto" else "none"} !important; }"
             val speakBg = if (t.isDark) "rgba(125,183,255,0.20)" else "rgba(255,196,0,0.24)"
             val px = (18.0 * fontScale).roundToInt()
+            val widthCss = if (maxWidthCh > 0) "max-width: ${maxWidthCh}ch !important; margin: 0 auto !important; box-sizing: border-box !important;" else "margin: 0 !important; max-width: none !important;"
+            val weightCss = if (fontWeight != 400) "font-weight: $fontWeight !important;" else ""
+            val letterCss = if (kotlin.math.abs(letterSpacing) > 0.001) "letter-spacing: ${String.format(java.util.Locale.US, "%.3f", letterSpacing)}em !important;" else ""
+            val indentCss = if (paragraphIndent > 0.01) "p + p { text-indent: ${String.format(java.util.Locale.US, "%.2f", paragraphIndent)}em !important; }" else ""
+            val pMargin = String.format(java.util.Locale.US, "%.2f", paragraphSpacing)
+            val grainOpacity = if (t.isDark) "0.035" else "0.055"
+            val codeBg = if (t.isDark) "rgba(255,255,255,0.07)" else "rgba(0,0,0,0.045)"
+            val codeBorder = if (t.isDark) "rgba(255,255,255,0.14)" else "rgba(0,0,0,0.12)"
+            val paperCss = if (paperTexture) """
+                body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 9990; opacity: $grainOpacity;
+                  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+            """.trimIndent() else ""
             return """
                 $fontFace
                 html { -webkit-text-size-adjust: none !important; font-size: ${px}px !important; background: ${t.bgHex} !important; }
                 body { background: ${t.bgHex} !important; color: ${t.textHex} !important;
                        font-family: ${font.css} !important; font-size: 1rem !important;
-                       line-height: $lineHeight !important;
-                       margin: 0 !important; padding: 1.5rem ${margin}% 5rem !important; max-width: none !important; }
+                       line-height: $lineHeight !important; $weightCss $letterCss
+                       $widthCss padding: 1.5rem ${margin}% 5rem !important; }
                 body * { color: inherit !important; background-color: transparent !important;
                          font-family: inherit !important; line-height: inherit !important; }
+                strong, b, h1, h2, h3, h4, h5, h6 { font-weight: 700 !important; }
+                pre, code, kbd, samp, pre *, code * {
+                  font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace !important;
+                  letter-spacing: 0 !important;
+                }
+                code, kbd, samp {
+                  font-size: 0.87em !important; padding: 0.08em 0.32em; border-radius: 4px;
+                  background-color: $codeBg !important;
+                }
+                pre {
+                  position: relative; padding: 1.9em 0.9em 0.85em !important; margin: 0.9em 0 !important;
+                  border-radius: 8px; background-color: $codeBg !important; border: 1px solid $codeBorder !important;
+                  overflow-x: auto !important; white-space: pre !important; line-height: 1.45 !important;
+                  tab-size: 4; text-indent: 0 !important;
+                }
+                pre code { background-color: transparent !important; padding: 0 !important; font-size: 0.84em !important; white-space: inherit !important; }
+                .llm-code-bar, .llm-tbl-pin {
+                  position: absolute; top: 5px; right: 6px; display: flex; gap: 4px; z-index: 5;
+                  font-family: Roboto, sans-serif !important; font-size: 11px !important; line-height: 1 !important;
+                }
+                .llm-code-bar button, .llm-tbl-pin {
+                  border: 1px solid $codeBorder; border-radius: 99px; padding: 3px 8px;
+                  background: ${t.bgHex} !important; color: ${t.textHex} !important; opacity: 0.85;
+                  font-family: Roboto, sans-serif !important; font-size: 11px !important; line-height: 1.2 !important;
+                }
+                .llm-tbl-wrap { position: relative; overflow-x: auto; margin: 0.9em 0; }
                 body a, body a * { color: ${t.linkHex} !important; }
-                p { margin: 0 0 0.9em; }
+                p { margin: 0 0 ${pMargin}em !important; }
+                $indentCss
+                $paperCss
                 $alignCss
                 $hyphCss
                 img, svg, video { max-width: 100% !important; height: auto !important; }
@@ -424,17 +497,188 @@ data class ReaderSettingsState(
         }
 }
 
+/** Tek dokunuşla uygulanan okuma görünümü profili (cihaza özel). */
+@Serializable
+data class ReadingProfile(
+    val id: String,
+    val name: String,
+    val builtIn: Boolean = false,
+    val theme: ReaderTheme = ReaderTheme.sepia,
+    val font: ReaderFont = ReaderFont.bookerly,
+    val fontScale: Double = 1.1,
+    val lineHeight: Double = 1.55,
+    val margin: Double = 8.0,
+    val maxWidthCh: Int = 0,
+    val fontWeight: Int = 400,
+    val paragraphSpacing: Double = 0.9,
+    val paragraphIndent: Double = 0.0,
+    val letterSpacing: Double = 0.0,
+    val warmth: Double = 0.0,
+    val paperTexture: Boolean = false,
+    val hideProgress: Boolean = false,
+    val bionic: Boolean = false,
+    val readingRuler: Boolean = false,
+    val learnMode: Boolean = false,
+    val translationLayout: TranslationLayout = TranslationLayout.below
+) {
+    companion object {
+        val defaults: List<ReadingProfile> = listOf(
+            ReadingProfile(
+                id = "novel",
+                name = "Roman / Keyif",
+                builtIn = true,
+                theme = ReaderTheme.sepia,
+                font = ReaderFont.bookerly,
+                fontScale = 1.15,
+                lineHeight = 1.6,
+                margin = 10.0,
+                maxWidthCh = 64,
+                fontWeight = 400,
+                paragraphSpacing = 0.35,
+                paragraphIndent = 1.4,
+                warmth = 0.12,
+                paperTexture = true,
+                hideProgress = true
+            ),
+            ReadingProfile(
+                id = "study",
+                name = "Çalışma / Dil",
+                builtIn = true,
+                theme = ReaderTheme.cream,
+                font = ReaderFont.literata,
+                fontScale = 1.05,
+                lineHeight = 1.65,
+                margin = 6.0,
+                maxWidthCh = 70,
+                fontWeight = 400,
+                paragraphSpacing = 1.0,
+                paragraphIndent = 0.0,
+                learnMode = true,
+                translationLayout = TranslationLayout.side
+            ),
+            ReadingProfile(
+                id = "night",
+                name = "Gece Yatmadan",
+                builtIn = true,
+                theme = ReaderTheme.forest,
+                font = ReaderFont.bookerly,
+                fontScale = 1.15,
+                lineHeight = 1.65,
+                margin = 10.0,
+                maxWidthCh = 60,
+                fontWeight = 400,
+                paragraphSpacing = 0.8,
+                warmth = 0.4,
+                hideProgress = true
+            ),
+            ReadingProfile(
+                id = "eink",
+                name = "E-ink / Odak",
+                builtIn = true,
+                theme = ReaderTheme.eink,
+                font = ReaderFont.bookerly,
+                fontScale = 1.15,
+                lineHeight = 1.55,
+                margin = 10.0,
+                maxWidthCh = 62,
+                fontWeight = 450,
+                paragraphSpacing = 0.6,
+                paragraphIndent = 1.0,
+                paperTexture = true,
+                hideProgress = true
+            )
+        )
+    }
+}
+
 class ReaderSettings(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("reader_prefs", Context.MODE_PRIVATE)
+    private val profileJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _state = MutableStateFlow(load()).also { LanguageState.target = it.value.targetLanguage }
     val state: StateFlow<ReaderSettingsState> = _state.asStateFlow()
+
+    private val _customProfiles = MutableStateFlow(loadCustomProfiles())
+    val customProfiles: StateFlow<List<ReadingProfile>> = _customProfiles.asStateFlow()
+
+    val allProfiles: List<ReadingProfile> get() = ReadingProfile.defaults + _customProfiles.value
 
     val current: ReaderSettingsState get() = _state.value
 
     var onSettingsChanged: (() -> Unit)? = null
     private var applyingRemote = false
+
+    private fun loadCustomProfiles(): List<ReadingProfile> {
+        val raw = prefs.getString("readingProfilesJson", null) ?: return emptyList()
+        return runCatching { profileJson.decodeFromString<List<ReadingProfile>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomProfiles(list: List<ReadingProfile>) {
+        _customProfiles.value = list
+        prefs.edit().putString("readingProfilesJson", profileJson.encodeToString(list)).apply()
+    }
+
+    fun applyProfile(p: ReadingProfile) = update { s ->
+        s.copy(
+            theme = p.theme,
+            font = p.font,
+            fontScale = p.fontScale,
+            lineHeight = p.lineHeight,
+            margin = p.margin,
+            maxWidthCh = p.maxWidthCh,
+            fontWeight = p.fontWeight,
+            paragraphSpacing = p.paragraphSpacing,
+            paragraphIndent = p.paragraphIndent,
+            letterSpacing = p.letterSpacing,
+            warmth = p.warmth,
+            paperTexture = p.paperTexture,
+            hideProgress = p.hideProgress,
+            bionic = p.bionic,
+            readingRuler = p.readingRuler,
+            learnMode = p.learnMode,
+            translationLayout = p.translationLayout,
+            activeProfile = p.id
+        )
+    }
+
+    fun saveCurrentAsProfile(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val id = "custom_${System.currentTimeMillis()}"
+        val s = _state.value
+        val p = ReadingProfile(
+            id = id,
+            name = trimmed,
+            builtIn = false,
+            theme = s.theme,
+            font = s.font,
+            fontScale = s.fontScale,
+            lineHeight = s.lineHeight,
+            margin = s.margin,
+            maxWidthCh = s.maxWidthCh,
+            fontWeight = s.fontWeight,
+            paragraphSpacing = s.paragraphSpacing,
+            paragraphIndent = s.paragraphIndent,
+            letterSpacing = s.letterSpacing,
+            warmth = s.warmth,
+            paperTexture = s.paperTexture,
+            hideProgress = s.hideProgress,
+            bionic = s.bionic,
+            readingRuler = s.readingRuler,
+            learnMode = s.learnMode,
+            translationLayout = s.translationLayout
+        )
+        saveCustomProfiles(_customProfiles.value + p)
+        update { it.copy(activeProfile = id) }
+    }
+
+    fun deleteProfile(id: String) {
+        saveCustomProfiles(_customProfiles.value.filterNot { it.id == id })
+        if (_state.value.activeProfile == id) {
+            update { it.copy(activeProfile = "") }
+        }
+    }
 
     private fun load(): ReaderSettingsState {
         val theme = ReaderTheme.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ReaderTheme.sepia
@@ -478,7 +722,9 @@ class ReaderSettings(context: Context) {
             cropMargins = cropMargins,
             bionic = bionic,
             readingRuler = readingRuler,
+            paragraphFocus = prefs.getBoolean("paragraphFocus", false),
             rulerFraction = rulerFraction,
+            pacerWpm = prefs.getInt("pacerWpm", 0),
             glossLevel = glossLevel,
             followSystem = followSystem,
             dayTheme = dayTheme,
@@ -489,6 +735,15 @@ class ReaderSettings(context: Context) {
             fontScale = fs,
             lineHeight = lh,
             margin = m,
+            maxWidthCh = prefs.getInt("maxWidthCh", 0),
+            fontWeight = prefs.getInt("fontWeight", 400).coerceIn(300, 700),
+            paragraphSpacing = prefs.getFloat("paragraphSpacing", 0.9f).toDouble().coerceIn(0.0, 2.5),
+            paragraphIndent = prefs.getFloat("paragraphIndent", 0.0f).toDouble().coerceIn(0.0, 3.0),
+            letterSpacing = prefs.getFloat("letterSpacing", 0.0f).toDouble().coerceIn(-0.04, 0.15),
+            paperTexture = prefs.getBoolean("paperTexture", false),
+            hideProgress = prefs.getBoolean("hideProgress", false),
+            edgeBrightness = prefs.getBoolean("edgeBrightness", true),
+            activeProfile = prefs.getString("activeProfile", "") ?: "",
             provider = provider,
             fastModel = fastModel,
             smartModel = smartModel,
@@ -515,6 +770,7 @@ class ReaderSettings(context: Context) {
             geminiTTSModel = prefs.getString("geminiTTSModel", "gemini-3.8-flash-tts") ?: "gemini-3.8-flash-tts",
             ttsBudgetUSD = prefs.getFloat("ttsBudgetUSD", 10f).toDouble(),
             ttsShowInPage = prefs.getBoolean("ttsShowInPage", false),
+            ttsTechFilter = prefs.getBoolean("ttsTechFilter", false),
             rsvpWpm = prefs.getInt("rsvpWpm", 300),
             learnMode = prefs.getBoolean("learnMode", false),
             learnAuto = prefs.getBoolean("learnAuto", false),
@@ -587,7 +843,9 @@ class ReaderSettings(context: Context) {
             .putBoolean("cropMargins", s.cropMargins)
             .putBoolean("bionic", s.bionic)
             .putBoolean("readingRuler", s.readingRuler)
+            .putBoolean("paragraphFocus", s.paragraphFocus)
             .putFloat("rulerFraction", s.rulerFraction.toFloat())
+            .putInt("pacerWpm", s.pacerWpm)
             .putString("glossLevel", s.glossLevel.name)
             .putBoolean("followSystem", s.followSystem)
             .putString("dayTheme", s.dayTheme.name)
@@ -598,6 +856,15 @@ class ReaderSettings(context: Context) {
             .putFloat("fontScale", s.fontScale.toFloat())
             .putFloat("lineHeight", s.lineHeight.toFloat())
             .putFloat("margin", s.margin.toFloat())
+            .putInt("maxWidthCh", s.maxWidthCh)
+            .putInt("fontWeight", s.fontWeight)
+            .putFloat("paragraphSpacing", s.paragraphSpacing.toFloat())
+            .putFloat("paragraphIndent", s.paragraphIndent.toFloat())
+            .putFloat("letterSpacing", s.letterSpacing.toFloat())
+            .putBoolean("paperTexture", s.paperTexture)
+            .putBoolean("hideProgress", s.hideProgress)
+            .putBoolean("edgeBrightness", s.edgeBrightness)
+            .putString("activeProfile", s.activeProfile)
             .putString("provider", s.provider.rawValue)
             .putString("fastModel", s.fastModel)
             .putString("smartModel", s.smartModel)
@@ -624,6 +891,7 @@ class ReaderSettings(context: Context) {
             .putString("geminiTTSModel", s.geminiTTSModel)
             .putFloat("ttsBudgetUSD", s.ttsBudgetUSD.toFloat())
             .putBoolean("ttsShowInPage", s.ttsShowInPage)
+            .putBoolean("ttsTechFilter", s.ttsTechFilter)
             .putInt("rsvpWpm", s.rsvpWpm)
             .putBoolean("learnMode", s.learnMode)
             .putBoolean("learnAuto", s.learnAuto)

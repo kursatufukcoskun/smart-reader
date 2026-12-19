@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
 
@@ -12,7 +15,9 @@ import '../../core/html_text.dart';
 import '../../epub/epub_package.dart';
 import '../../model/book.dart';
 import '../../model/enums.dart';
+import '../../model/journal.dart';
 import '../../model/library_store.dart';
+import '../../model/markdown_export.dart';
 import '../../model/reading_tracker.dart';
 import '../ai/ai_panel.dart';
 import 'book_cards_panel.dart';
@@ -125,6 +130,7 @@ Future<void> showDeleteDialog(BuildContext context, Book book) async {
     app.vocab.deleteBook(book.id);
     app.bookmarks.deleteBook(book.id);
     app.bookCards.deleteBook(book.id);
+    app.journal.deleteBook(book.id);
   }
   if (v == 'everywhere') {
     await app.library.deleteEverywhere(book);
@@ -421,6 +427,7 @@ class _BookWrapUpDialogState extends State<BookWrapUpDialog> {
     final span = dates.isEmpty ? 0 : dates.last.difference(dates.first).inDays + 1;
     final marks = app.highlights.forBook(book.id).where((h) => !h.isInsight).toList();
     final notes = marks.where((h) => h.note.isNotEmpty).length;
+    final journalEntries = app.journal.forBook(book.id);
     final words = app.vocab.items.where((e) => e.bookID?.toUpperCase() == book.id.toUpperCase() && !e.isCard).length;
     final cards = app.vocab.items.where((e) => e.bookID?.toUpperCase() == book.id.toUpperCase() && e.isCard).length;
 
@@ -430,6 +437,12 @@ class _BookWrapUpDialogState extends State<BookWrapUpDialog> {
         sb.write('- "${h.text.replaceAll('\n', ' ')}"');
         if (h.note.isNotEmpty) sb.write(' — not: ${h.note}');
         sb.write('\n');
+      }
+      if (journalEntries.isNotEmpty) {
+        sb.write('\nOkurun bölüm sonu günlüğü:\n');
+        for (final j in journalEntries) {
+          sb.write('- ${j.chapterTitle}${j.mood != null ? ' (${j.mood})' : ''}: ${j.note}\n');
+        }
       }
       final body = sb.toString();
       final clipped = body.length > 60000 ? body.substring(0, 60000) : body;
@@ -449,7 +462,7 @@ class _BookWrapUpDialogState extends State<BookWrapUpDialog> {
     return Dialog(
       child: SizedBox(
         width: 640,
-        height: _showAi ? 640 : 460,
+        height: _showAi ? 640 : (journalEntries.isEmpty ? 460 : 580),
         child: _showAi
             ? AIPanel(ai: ai)
             : Padding(
@@ -468,19 +481,148 @@ class _BookWrapUpDialogState extends State<BookWrapUpDialog> {
                   Row(children: [
                     _tile('${marks.length}', 'vurgu ($notes not)'),
                     _tile('$words', 'öğrenilen kelime'),
+                    _tile('${journalEntries.length}', 'bölüm günlüğü'),
                     _tile('$cards', 'tekrar kartı'),
                   ]),
-                  const Spacer(),
-                  if (marks.isEmpty) const Text('Bu kitaptan hiç vurgu yapmadığın için özet oluşturulamıyor.'),
+                  if (journalEntries.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Align(alignment: Alignment.centerLeft, child: Text('Okuma günlüğün', style: Theme.of(context).textTheme.titleSmall)),
+                    const SizedBox(height: 4),
+                    Expanded(
+                      child: ListView(children: [
+                        for (final j in journalEntries)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Text(j.mood ?? '✍️', style: const TextStyle(fontSize: 18)),
+                            title: Text(j.chapterTitle, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                            subtitle: j.note.isEmpty ? null : Text(j.note),
+                          ),
+                      ]),
+                    ),
+                  ] else
+                    const Spacer(),
+                  if (marks.isEmpty && journalEntries.isEmpty) const Text('Bu kitaptan henüz vurgu ya da bölüm notu olmadığı için özet oluşturulamıyor.'),
                   Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.description_outlined, size: 16),
+                      label: const Text('Obsidian / Markdown'),
+                      onPressed: () async {
+                        final md = BookMarkdownExporter.export(
+                          book: book,
+                          totalSeconds: seconds,
+                          highlights: app.highlights.forBook(book.id),
+                          journal: journalEntries,
+                          cards: app.bookCards.forBook(book.id),
+                        );
+                        final saved = await FilePicker.saveFile(
+                          dialogTitle: 'Markdown olarak kaydet',
+                          fileName: BookMarkdownExporter.suggestedFileName(book),
+                          bytes: Uint8List.fromList(utf8.encode(md)),
+                        );
+                        if (saved != null) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Kaydedildi: $saved')));
+                          }
+                        } else {
+                          await Clipboard.setData(ClipboardData(text: md));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Markdown panoya kopyalandı')));
+                          }
+                        }
+                      },
+                    ),
+                    const Spacer(),
                     TextButton(onPressed: () => Navigator.pop(context), child: const Text('Kapat')),
-                    FilledButton(onPressed: marks.isEmpty ? null : summarize, child: const Text('Vurgularımdan kapanış özeti')),
+                    FilledButton(onPressed: (marks.isEmpty && journalEntries.isEmpty) ? null : summarize, child: const Text('Vurgularımdan kapanış özeti')),
                   ]),
                 ]),
               ),
       ),
     );
   }
+}
+
+/// Bölüm sonu nefes anı: 1-2 cümlelik serbest izlenim ve duygu etiketi.
+class ChapterJournalDialog extends StatefulWidget {
+  final String bookId;
+  final int chapter;
+  final String chapterTitle;
+  final String? nextEstimate;
+  const ChapterJournalDialog({super.key, required this.bookId, required this.chapter, required this.chapterTitle, this.nextEstimate});
+
+  @override
+  State<ChapterJournalDialog> createState() => _ChapterJournalDialogState();
+}
+
+class _ChapterJournalDialogState extends State<ChapterJournalDialog> {
+  late final TextEditingController _c;
+  String? _mood;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = context.read<JournalStore>().forChapter(widget.bookId, widget.chapter);
+    _c = TextEditingController(text: existing?.note ?? '');
+    _mood = existing?.mood;
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Bölüm sonu nefes anı'),
+        content: SizedBox(
+          width: 440,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(widget.chapterTitle, style: Theme.of(context).textTheme.titleSmall),
+            if (widget.nextEstimate != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('Sıradaki bölüm ~${widget.nextEstimate}', style: Theme.of(context).textTheme.bodySmall),
+              ),
+            const SizedBox(height: 12),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final (emoji, label) in JournalEntry.moods)
+                ChoiceChip(
+                  label: Text('$emoji $label'),
+                  selected: _mood == emoji,
+                  onSelected: (_) => setState(() => _mood = _mood == emoji ? null : emoji),
+                ),
+            ]),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _c,
+              autofocus: true,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                hintText: 'Bu bölümde aklında ne kaldı veya ne hissettin?',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Kapat')),
+          FilledButton(
+            onPressed: () {
+              context.read<JournalStore>().upsert(
+                    bookID: widget.bookId,
+                    chapter: widget.chapter,
+                    chapterTitle: widget.chapterTitle,
+                    mood: _mood,
+                    note: _c.text,
+                  );
+              Navigator.pop(context, true);
+            },
+            child: const Text('Günlüğe kaydet'),
+          ),
+        ],
+      );
 }
 
 /// Yardımcı: MarkdownText'i dışa aktar (başka dosyalarda tekrar import gerekmesin).

@@ -121,6 +121,14 @@ fun SpeechBar(speech: SpeechController, settings: ReaderSettings, modifier: Modi
                                 }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Teknik filtre" + if (s.ttsTechFilter) "  ✓" else "") },
+                            onClick = {
+                                settings.update { it.copy(ttsTechFilter = !it.ttsTechFilter) }
+                                speech.settingsChanged()
+                                menu = false
+                            }
+                        )
                     }
                 }
                 androidx.compose.foundation.layout.Box {

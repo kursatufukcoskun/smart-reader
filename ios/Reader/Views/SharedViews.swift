@@ -6,60 +6,186 @@ import WebKit
 struct AIPanelView: View {
     @ObservedObject var ai: AIAssistant
     @EnvironmentObject var vocab: VocabStore
+    @State private var followUpInput = ""
+    @FocusState private var inputFocused: Bool
 
-    private var rendered: AttributedString {
-        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: ai.text, options: opts)) ?? AttributedString(ai.text)
+    private static let quickPrompts = [
+        "Daha basit anlat",
+        "Başka örnekle göster",
+        "Kodla göster"
+    ]
+
+    private var copyableText: String {
+        guard !ai.followUps.isEmpty else { return ai.text }
+        var parts = [ai.text]
+        for m in ai.followUps where !m.text.isEmpty {
+            parts.append((m.isUser ? "Soru: " : "Yanıt: ") + m.text)
+        }
+        return parts.joined(separator: "\n\n---\n\n")
+    }
+
+    private func sendFollowUp(_ q: String? = nil) {
+        let raw = q ?? followUpInput
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !ai.isStreaming else { return }
+        if q == nil { followUpInput = "" }
+        inputFocused = false
+        ai.askFollowUp(trimmed)
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let err = ai.error {
-                        Label(err, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                        Button("Tekrar dene") { ai.retry() }
-                            .buttonStyle(.borderedProminent)
+        VStack(spacing: 0) {
+            // Hafif üst çubuk (NavigationStack yok — iPadOS sheet detent geçişinde safe-area döngüsünü önler)
+            HStack(spacing: 12) {
+                Button("Kapat") { ai.isPresented = false }
+                    .font(.body)
+                Spacer(minLength: 4)
+                Text(ai.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                HStack(spacing: 10) {
+                    if ai.isStreaming {
+                        ProgressView()
+                            .controlSize(.small)
                     }
-                    if ai.text.isEmpty && ai.isStreaming && ai.error == nil {
-                        HStack { ProgressView(); Text("Yapay zekâ düşünüyor…").foregroundStyle(.secondary) }
+                    Button {
+                        UIPasteboard.general.string = copyableText
+                    } label: {
+                        Image(systemName: "doc.on.doc")
                     }
-                    Text(rendered)
-                        .font(.system(size: 18))
-                        .lineSpacing(5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let draft = ai.vocabDraft, !ai.isStreaming, !ai.text.isEmpty, ai.error == nil {
-                        let saved = vocab.contains(draft)
-                        HStack(spacing: 14) {
-                            Button {
-                                vocab.add(draft, explanation: ai.text)
-                            } label: {
-                                Label(saved ? "Defterde (güncelle)" : "Deftere ekle",
-                                      systemImage: saved ? "checkmark.circle.fill" : "plus.circle.fill")
+                    .disabled(ai.text.isEmpty)
+                    .accessibilityLabel("Kopyala")
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let err = ai.error, ai.followUps.isEmpty {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                            Button("Tekrar dene") { ai.retry() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        if ai.text.isEmpty && ai.isStreaming && ai.error == nil {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Yapay zekâ düşünüyor…").foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(saved ? .green : .accentColor)
-                            PronounceButton(text: draft.word, context: draft.paragraph).font(.title2)
+                        }
+                        if !ai.text.isEmpty {
+                            RichMarkdownView(text: ai.text, fontSize: 17)
+                        }
+                        if let draft = ai.vocabDraft, !ai.isStreaming, !ai.text.isEmpty, ai.error == nil {
+                            let saved = vocab.contains(draft)
+                            HStack(spacing: 14) {
+                                Button {
+                                    vocab.add(draft, explanation: ai.text)
+                                } label: {
+                                    Label(saved ? "Defterde (güncelle)" : "Deftere ekle",
+                                          systemImage: saved ? "checkmark.circle.fill" : "plus.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(saved ? .green : .accentColor)
+                                PronounceButton(text: draft.word, context: draft.paragraph).font(.title2)
+                            }
+                        }
+
+                        if !ai.followUps.isEmpty {
+                            Divider().padding(.vertical, 4)
+                            ForEach(ai.followUps) { msg in
+                                if msg.isUser {
+                                    HStack {
+                                        Spacer(minLength: 36)
+                                        Text(msg.text)
+                                            .font(.system(size: 15))
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 9)
+                                            .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
+                                            .textSelection(.enabled)
+                                    }
+                                } else {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        if msg.text.isEmpty && ai.isStreaming {
+                                            HStack(spacing: 8) {
+                                                ProgressView().controlSize(.small)
+                                                Text("Yanıtlanıyor…").font(.subheadline).foregroundStyle(.secondary)
+                                            }
+                                        } else {
+                                            RichMarkdownView(text: msg.text, fontSize: 16)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                            if let err = ai.error {
+                                Label(err, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        Color.clear.frame(height: 1).id("ai_panel_bottom")
+                    }
+                    .padding(20)
+                }
+                .onChange(of: ai.followUps.count) { _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("ai_panel_bottom", anchor: .bottom)
+                    }
+                }
+            }
+
+            if ai.canFollowUp || !ai.followUps.isEmpty {
+                Divider()
+                VStack(spacing: 8) {
+                    if ai.followUps.isEmpty && !ai.isStreaming {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Self.quickPrompts, id: \.self) { prompt in
+                                    Button(prompt) { sendFollowUp(prompt) }
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
                         }
                     }
+
+                    HStack(spacing: 10) {
+                        TextField("Takip sorusu sor…", text: $followUpInput, axis: .vertical)
+                            .lineLimit(1...4)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+                            .focused($inputFocused)
+                            .submitLabel(.send)
+                            .onSubmit { sendFollowUp() }
+
+                        Button {
+                            sendFollowUp()
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 28))
+                        }
+                        .disabled(followUpInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ai.isStreaming)
+                        .accessibilityLabel("Gönder")
+                    }
+                    .padding(.horizontal, 16)
                 }
-                .padding(20)
-            }
-            .navigationTitle(ai.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Kapat") { ai.isPresented = false }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if ai.isStreaming { ProgressView() }
-                    Button {
-                        UIPasteboard.general.string = ai.text
-                    } label: { Image(systemName: "doc.on.doc") }
-                    .disabled(ai.text.isEmpty)
-                }
+                .padding(.vertical, 10)
             }
         }
     }
@@ -70,8 +196,8 @@ private struct AISheet: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(isPresented: $ai.isPresented) {
             AIPanelView(ai: ai)
-                .presentationDetents([.fraction(0.45), .large])
-                .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.45)))
+                .statusBarHidden(false)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -93,9 +219,10 @@ struct SelectionBar: View {
     var highlight: () -> Void
     var note: () -> Void
     var grammar: () -> Void
-    /// Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda); verilmezse düğme gösterilmez.
+    /// Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda) / "örnekle izle"; verilmezse düğme gösterilmez.
     var card: (() -> Void)? = nil
     var known: (() -> Void)? = nil
+    var trace: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -135,6 +262,13 @@ struct SelectionBar: View {
             Button(action: grammar) {
                 Image(systemName: "text.badge.checkmark").padding(.horizontal, 16).padding(.vertical, 12)
             }
+            if let trace {
+                Divider().frame(height: 24)
+                Button(action: trace) {
+                    Label("İzle", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                }
+            }
             if let card {
                 Divider().frame(height: 24)
                 Button(action: card) {
@@ -160,11 +294,71 @@ struct SelectionBar: View {
 struct ThemePanel: View {
     @EnvironmentObject var settings: ReaderSettings
     var showsTextControls = true
+    @State private var showSaveProfile = false
+    @State private var newProfileName = ""
 
     private var systemIsDark: Bool { SystemAppearance.isDark }
 
+    private func lightHaptic() {
+        #if !targetEnvironment(macCatalyst)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            // Okuma profilleri
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Okuma profilleri").font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(settings.allProfiles) { p in
+                            let selected = settings.activeProfile == p.id
+                            HStack(spacing: 4) {
+                                Button {
+                                    settings.applyProfile(p)
+                                    lightHaptic()
+                                } label: {
+                                    Text(p.name).font(.caption.weight(selected ? .semibold : .regular))
+                                }
+                                .buttonStyle(.plain)
+                                if !p.builtIn {
+                                    Button {
+                                        settings.deleteProfile(p.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1))
+                        }
+                        Button {
+                            showSaveProfile = true
+                        } label: {
+                            Label("Kaydet…", systemImage: "plus")
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.secondary.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .alert("Profil olarak kaydet", isPresented: $showSaveProfile) {
+                TextField("Örn. Akşam roman", text: $newProfileName)
+                Button("Vazgeç", role: .cancel) { newProfileName = "" }
+                Button("Kaydet") {
+                    settings.saveCurrentAsProfile(name: newProfileName)
+                    newProfileName = ""
+                    lightHaptic()
+                }
+            }
+
             Toggle("Sistem görünümüyle eşle", isOn: Binding(
                 get: { settings.followSystem },
                 set: { settings.setFollowSystem($0, systemDark: systemIsDark) }))
@@ -172,26 +366,39 @@ struct ThemePanel: View {
                 Text("Şu an \(systemIsDark ? "koyu" : "açık") görünüm: seçtiğin tema bu görünüm için kaydedilir; görünüm değişince diğeri otomatik gelir.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
-                ForEach(ReaderTheme.allCases) { t in
-                    Button { settings.chooseTheme(t) } label: {
-                        VStack(spacing: 6) {
-                            Circle()
-                                .fill(t.color)
-                                .overlay(Circle().stroke(settings.theme == t ? Color.accentColor : .gray.opacity(0.4), lineWidth: settings.theme == t ? 3 : 1))
-                                .overlay(Text("Aa").font(.system(size: 15, weight: .semibold)).foregroundStyle(t.textColor))
-                                .frame(width: 46, height: 46)
-                            Text(t.title).font(.caption).foregroundStyle(.primary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(ReaderTheme.allCases) { t in
+                        Button {
+                            settings.chooseTheme(t)
+                            lightHaptic()
+                        } label: {
+                            VStack(spacing: 6) {
+                                Circle()
+                                    .fill(t.color)
+                                    .overlay(Circle().stroke(settings.theme == t ? Color.accentColor : .gray.opacity(0.4), lineWidth: settings.theme == t ? 3 : 1))
+                                    .overlay(Text("Aa").font(.system(size: 15, weight: .semibold)).foregroundStyle(t.textColor))
+                                    .frame(width: 46, height: 46)
+                                Text(t.title).font(.caption).foregroundStyle(.primary)
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.vertical, 2)
             }
             HStack {
                 Image(systemName: "sun.max")
                 Slider(value: $settings.warmth, in: 0...1)
                 Image(systemName: "flame.fill").foregroundStyle(.orange)
             }
+            if showsTextControls {
+                Toggle("Kağıt dokusu (hafif gren)", isOn: $settings.paperTexture)
+            }
+            Toggle("İlerlemeyi gizle (sakin mod)", isOn: $settings.hideProgress)
+            #if !targetEnvironment(macCatalyst)
+            Toggle("Sol kenardan parlaklık ayarı", isOn: $settings.edgeBrightness)
+            #endif
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Çeviri düzeni", selection: $settings.translationLayout) {
@@ -245,8 +452,41 @@ struct ThemePanel: View {
                     Slider(value: $settings.margin, in: 2...22, step: 1)
                     Image(systemName: "arrow.left.and.right.square.fill")
                 }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack { Text("Yazı kalınlığı").font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(settings.fontWeight)").font(.caption).foregroundStyle(.secondary) }
+                    Slider(value: Binding(get: { Double(settings.fontWeight) }, set: { settings.fontWeight = Int(($0 / 50).rounded()) * 50 }), in: 300...700, step: 50)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Satır genişliği (kaydırma)").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(settings.maxWidthCh == 0 ? "Tam ekran" : "\(settings.maxWidthCh) karakter").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Slider(value: Binding(get: { Double(settings.maxWidthCh) }, set: { settings.maxWidthCh = $0 < 40 ? 0 : Int($0.rounded()) }), in: 0...85, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack { Text("Paragraf aralığı").font(.caption).foregroundStyle(.secondary); Spacer(); Text(String(format: "%.1f em", settings.paragraphSpacing)).font(.caption).foregroundStyle(.secondary) }
+                    Slider(value: $settings.paragraphSpacing, in: 0...2.0, step: 0.1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("İlk satır girintisi").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(settings.paragraphIndent < 0.01 ? "Kapalı" : String(format: "%.2f em", settings.paragraphIndent)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.paragraphIndent, in: 0...2.5, step: 0.25)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Harf aralığı").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(abs(settings.letterSpacing) < 0.001 ? "Normal" : String(format: "%.2f em", settings.letterSpacing)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.letterSpacing, in: -0.02...0.12, step: 0.01)
+                }
                 Toggle("Biyonik okuma (kelime başları kalın)", isOn: $settings.bionic)
                 Toggle("Satır odaklayıcı (şerit dışını karart)", isOn: $settings.readingRuler)
+                Toggle("Paragraf odaklama (okunan dışını soldur)", isOn: $settings.paragraphFocus)
                 Picker("İpucu yoğunluğu", selection: $settings.glossLevel) {
                     ForEach(GlossLevel.allCases) { Text("Kelime ipucu: \($0.title)").tag($0) }
                 }
@@ -272,10 +512,60 @@ struct ThemePanel: View {
 
 private struct ReaderChrome: ViewModifier {
     @EnvironmentObject var settings: ReaderSettings
+    @State private var brightnessHUD: CGFloat? = nil
+    @State private var dragStartBrightness: CGFloat? = nil
+    @State private var hideTask: Task<Void, Never>? = nil
 
     func body(content: Content) -> some View {
         content
             .grayscale(settings.theme.isEink ? 1 : 0)
+            .overlay(alignment: .leading) {
+                #if !targetEnvironment(macCatalyst)
+                if settings.edgeBrightness {
+                    GeometryReader { geo in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .frame(width: 24)
+                            .gesture(
+                                DragGesture(minimumDistance: 8)
+                                    .onChanged { v in
+                                        let start = dragStartBrightness ?? UIScreen.main.brightness
+                                        if dragStartBrightness == nil { dragStartBrightness = start }
+                                        let delta = -v.translation.height / max(geo.size.height * 0.7, 260)
+                                        let next = min(1.0, max(0.02, start + delta))
+                                        UIScreen.main.brightness = next
+                                        brightnessHUD = next
+                                        hideTask?.cancel()
+                                    }
+                                    .onEnded { _ in
+                                        dragStartBrightness = nil
+                                        hideTask?.cancel()
+                                        hideTask = Task { @MainActor in
+                                            try? await Task.sleep(nanoseconds: 900_000_000)
+                                            withAnimation(.easeOut(duration: 0.2)) { brightnessHUD = nil }
+                                        }
+                                    }
+                            )
+                    }
+                    .frame(width: 24)
+                }
+                #endif
+            }
+            .overlay(alignment: .leading) {
+                if let b = brightnessHUD {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sun.max.fill").font(.caption)
+                        Text("\(Int((b * 100).rounded()))%").font(.caption.monospacedDigit().weight(.semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                    .padding(.leading, 32)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay {
                 if settings.warmth > 0 {
                     Color(red: 1.0, green: 0.62, blue: 0.25)

@@ -31,10 +31,10 @@ struct LLMConfig: Sendable {
 
 /// Seçili sağlayıcıya yönlendiren ince katman.
 enum LLMClient {
-    static func stream(_ c: LLMConfig, system: String, user: String, maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
+    static func stream(_ c: LLMConfig, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = nil, imageMime: String = "image/png") -> AsyncThrowingStream<String, Error> {
         switch c.provider {
-        case .claude: return ClaudeClient.stream(model: c.model, system: system, user: user, maxTokens: maxTokens)
-        case .gemini: return GeminiClient.stream(model: c.model, system: system, user: user, maxTokens: maxTokens)
+        case .claude: return ClaudeClient.stream(model: c.model, system: system, user: user, maxTokens: maxTokens, imageBase64: imageBase64, imageMime: imageMime)
+        case .gemini: return GeminiClient.stream(model: c.model, system: system, user: user, maxTokens: maxTokens, imageBase64: imageBase64, imageMime: imageMime)
         }
     }
 
@@ -91,15 +91,20 @@ enum GeminiClient {
         }.joined()
     }
 
-    static func stream(model: String, system: String, user: String, maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
-        stream(model: model, system: system, contents: [["role": "user", "parts": [["text": user]]]], maxTokens: maxTokens)
+    static func stream(model: String, system: String, user: String, maxTokens: Int = 2048, imageBase64: String? = nil, imageMime: String = "image/png") -> AsyncThrowingStream<String, Error> {
+        var parts: [[String: Any]] = []
+        if let img = imageBase64 {
+            parts.append(["inline_data": ["mime_type": imageMime, "data": img]])
+        }
+        parts.append(["text": user])
+        return stream(model: model, system: system, contents: [["role": "user", "parts": parts]], maxTokens: maxTokens)
     }
 
     /// Çok turlu sohbet: bağlam hep aynı önekte kalır, böylece Gemini'nin örtük önbelleği devreye girebilir.
     static func streamChat(model: String, system: String, context: String, turns: [ChatTurn], maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
         var contents: [[String: Any]] = []
         for (i, t) in turns.enumerated() {
-            if t.role == .user, i == 0 {
+            if t.role == .user, i == 0, !context.isEmpty {
                 contents.append(["role": "user", "parts": [["text": context], ["text": t.text]]])
             } else {
                 contents.append(["role": t.role == .user ? "user" : "model", "parts": [["text": t.text]]])

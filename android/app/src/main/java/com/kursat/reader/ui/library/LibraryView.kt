@@ -163,6 +163,7 @@ fun LibraryView(
     val scope = rememberCoroutineScope()
 
     var filter by remember { mutableStateOf<LibraryFilter>(LibraryFilter.All) }
+    var timeBudgetMin by remember { mutableStateOf<Int?>(null) }
     var search by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf<String?>(null) }
@@ -214,9 +215,21 @@ fun LibraryView(
     val allTags = remember(books) { library.allTags }
     val allCollections = remember(books) { library.allCollections }
 
-    val visibleBooks = remember(sortedBooks, filter, search) {
-        sortedBooks.filter { b ->
-            filter.matches(b) && (
+    fun nextChapterMinutes(b: Book): Double? {
+        val cw = b.chapterWords
+        if (cw.isNullOrEmpty() || b.isFinished) return null
+        val idx = b.position.coerceIn(0, cw.lastIndex)
+        val remWords = cw[idx] * (1.0 - b.scrollFraction.coerceIn(0.0, 0.95))
+        return tracker.secondsToRead(remWords) / 60.0
+    }
+
+    val visibleBooks = remember(sortedBooks, filter, search, timeBudgetMin) {
+        val base = sortedBooks.filter { b ->
+            val okTime = if (timeBudgetMin == null) true else {
+                val m = nextChapterMinutes(b)
+                m != null && m <= timeBudgetMin!! * 1.25
+            }
+            okTime && filter.matches(b) && (
                 search.isBlank() ||
                     b.title.contains(search, ignoreCase = true) ||
                     b.author.contains(search, ignoreCase = true) ||
@@ -224,6 +237,9 @@ fun LibraryView(
                     (b.tags ?: emptyList()).any { it.contains(search, ignoreCase = true) }
                 )
         }
+        if (timeBudgetMin != null) {
+            base.sortedBy { kotlin.math.abs((nextChapterMinutes(it) ?: 999.0) - timeBudgetMin!!) }
+        } else base
     }
 
     Scaffold(
@@ -375,6 +391,23 @@ fun LibraryView(
                                         } else if (f is LibraryFilter.Collection) {
                                             { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                         } else null
+                                    )
+                                }
+                            }
+                        }
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item {
+                                    Text("Vaktim var:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                items(listOf(10, 20, 45)) { m ->
+                                    FilterChip(
+                                        selected = timeBudgetMin == m,
+                                        onClick = { timeBudgetMin = if (timeBudgetMin == m) null else m },
+                                        label = { Text("~$m dk") }
                                     )
                                 }
                             }
@@ -542,7 +575,9 @@ fun LibraryView(
                             highlights.deleteBook(b.id)
                             vocab.deleteBook(b.id)
                             bookmarks.deleteBook(b.id)
-                            (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
+                            val app = context.applicationContext as com.kursat.reader.ReaderApplication
+                            app.bookCards.deleteBook(b.id)
+                            app.journal.deleteBook(b.id)
                             library.delete(b)
                             val f = filter
                             if (f is LibraryFilter.Tag && !library.allTags.contains(f.tag)) {
@@ -560,8 +595,9 @@ fun LibraryView(
                                 highlights.deleteBook(b.id)
                                 vocab.deleteBook(b.id)
                                 bookmarks.deleteBook(b.id)
-                                (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
-                            (context.applicationContext as com.kursat.reader.ReaderApplication).bookCards.deleteBook(b.id)
+                                val app = context.applicationContext as com.kursat.reader.ReaderApplication
+                                app.bookCards.deleteBook(b.id)
+                                app.journal.deleteBook(b.id)
                                 library.deleteEverywhere(b)
                                 sync.syncSoon()
                                 val f = filter

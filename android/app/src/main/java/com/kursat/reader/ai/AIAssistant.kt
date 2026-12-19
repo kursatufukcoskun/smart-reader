@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 data class AIRequest(
     val title: String,
@@ -18,7 +19,15 @@ data class AIRequest(
     val config: LLMConfig,
     val maxTokens: Int = 2048,
     val cacheKey: String? = null,
-    val vocab: VocabDraft? = null
+    val vocab: VocabDraft? = null,
+    val imageBase64: String? = null,
+    val imageMime: String = "image/png"
+)
+
+data class AIFollowUp(
+    val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String
 )
 
 class AIAssistant {
@@ -33,6 +42,9 @@ class AIAssistant {
     private val _text = MutableStateFlow("")
     val text: StateFlow<String> = _text.asStateFlow()
 
+    private val _followUps = MutableStateFlow<List<AIFollowUp>>(emptyList())
+    val followUps: StateFlow<List<AIFollowUp>> = _followUps.asStateFlow()
+
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
 
@@ -45,12 +57,15 @@ class AIAssistant {
     private var job: Job? = null
     private var lastRequest: AIRequest? = null
 
+    val canFollowUp: Boolean get() = lastRequest != null && _text.value.isNotEmpty() && _error.value == null
+
     fun start(req: AIRequest) {
         job?.cancel()
         lastRequest = req
         _vocabDraft.value = req.vocab
         _title.value = req.title
         _text.value = ""
+        _followUps.value = emptyList()
         _error.value = null
         _isPresented.value = true
 
@@ -68,7 +83,7 @@ class AIAssistant {
         job = scope.launch {
             val sb = StringBuilder()
             try {
-                LLMClient.stream(req.config, system = req.system, user = req.user, maxTokens = req.maxTokens)
+                LLMClient.stream(req.config, system = req.system, user = req.user, maxTokens = req.maxTokens, imageBase64 = req.imageBase64, imageMime = req.imageMime)
                     .collect { chunk ->
                         sb.append(chunk)
                         _text.value = sb.toString()
@@ -87,11 +102,54 @@ class AIAssistant {
         }
     }
 
+    /** Mevcut açıklama/izleme bağlamında takip sorusu sorar. */
+    fun askFollowUp(question: String) {
+        val trimmed = question.trim()
+        val req = lastRequest ?: return
+        if (trimmed.isEmpty() || _isStreaming.value || _text.value.isEmpty()) return
+
+        _error.value = null
+        val userMsg = AIFollowUp(isUser = true, text = trimmed)
+        val prior = _followUps.value + userMsg
+        val turns = ArrayList<ChatTurn>().apply {
+            add(ChatTurn(ChatTurn.Role.user, req.user))
+            add(ChatTurn(ChatTurn.Role.assistant, _text.value))
+            prior.filter { it.text.isNotEmpty() }.forEach {
+                add(ChatTurn(if (it.isUser) ChatTurn.Role.user else ChatTurn.Role.assistant, it.text))
+            }
+        }
+        val replyMsg = AIFollowUp(isUser = false, text = "")
+        _followUps.value = prior + replyMsg
+        val replyId = replyMsg.id
+
+        _isStreaming.value = true
+        job = scope.launch {
+            val sb = StringBuilder()
+            try {
+                LLMClient.streamChat(req.config, system = Prompts.technicalSystem, context = "", turns = turns, maxTokens = req.maxTokens)
+                    .collect { chunk ->
+                        sb.append(chunk)
+                        val cur = sb.toString()
+                        _followUps.value = _followUps.value.map { if (it.id == replyId) it.copy(text = cur) else it }
+                    }
+            } catch (e: Exception) {
+                if (job?.isCancelled != true) {
+                    _error.value = e.message ?: "Bilinmeyen hata"
+                    _followUps.value = _followUps.value.filterNot { it.id == replyId && it.text.isEmpty() }
+                }
+            } finally {
+                _isStreaming.value = false
+            }
+        }
+    }
+
     fun showError(title: String, message: String) {
         job?.cancel()
+        lastRequest = null
         _vocabDraft.value = null
         _title.value = title
         _text.value = ""
+        _followUps.value = emptyList()
         _error.value = message
         _isStreaming.value = false
         _isPresented.value = true
@@ -112,4 +170,3 @@ class AIAssistant {
         _isStreaming.value = false
     }
 }
-

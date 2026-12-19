@@ -33,15 +33,18 @@ enum HighlightStyle {
 
 enum ReaderTheme {
   light('Açık', '#FFFFFF', '#1A1A1A', '#0A66C2', '#9A3412'),
+  cream('Krem', '#FBF8F1', '#2A2520', '#7C5329', '#8B4513'),
   sepia('Sepya', '#F4ECD8', '#3B2F1E', '#8A4B08', '#7C2D12'),
+  eink('E-ink', '#E8E7E2', '#161616', '#000000', '#2E2E2E'),
+  slate('Kurşun', '#25282E', '#CFD4DC', '#8AB4F8', '#F5B971'),
+  forest('Orman', '#1A2420', '#CFE0D5', '#7EC8A4', '#E9C46A'),
   dark('Koyu', '#1C1C1E', '#D8D8DA', '#7DB7FF', '#FDBA74'),
-  black('Siyah', '#000000', '#B8B8BC', '#6AA8F5', '#FDBA74'),
-  eink('E-ink', '#E8E7E2', '#161616', '#000000', '#2E2E2E');
+  black('Siyah', '#000000', '#B8B8BC', '#6AA8F5', '#FDBA74');
 
   final String title, bgHex, textHex, linkHex, translationHex;
   const ReaderTheme(this.title, this.bgHex, this.textHex, this.linkHex, this.translationHex);
 
-  bool get isDark => this == dark || this == black;
+  bool get isDark => this == dark || this == black || this == slate || this == forest;
   bool get isEink => this == eink;
 
   Color get bg => _hex(bgHex);

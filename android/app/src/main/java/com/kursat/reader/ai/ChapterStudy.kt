@@ -72,6 +72,15 @@ class ChapterStudyModel(
         _data.value = null
     }
 
+    /** Feynman modu: okurun kendi cümleleriyle açıklamasını değerlendirir. */
+    suspend fun gradeFeynman(question: String, answer: String): String =
+        LLMClient.complete(
+            config,
+            system = Prompts.assistantSystem,
+            user = Prompts.feynmanGrade(question, answer, clippedText),
+            maxTokens = 1500
+        )
+
     suspend fun load(force: Boolean = false) {
         if (_isLoading.value) return
         if (!force && _data.value != null) return

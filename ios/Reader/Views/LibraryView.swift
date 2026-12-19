@@ -39,6 +39,7 @@ struct LibraryView: View {
     @EnvironmentObject var bookmarks: BookmarkStore
     @EnvironmentObject var knownWords: KnownWordStore
     @EnvironmentObject var bookCards: BookCardStore
+    @EnvironmentObject var journal: JournalStore
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var sync: SyncManager
     @State private var path = NavigationPath()
@@ -47,6 +48,7 @@ struct LibraryView: View {
     @State private var isImporting = false
     @State private var importError: String?
     @State private var filter: LibraryFilter = .all
+    @State private var timeBudgetMin: Int? = nil
     @State private var search = ""
     @State private var bookToDelete: Book?
     @State private var tagBook: Book?
@@ -78,14 +80,28 @@ struct LibraryView: View {
         }
     }
 
+    private func nextChapterMinutes(_ b: Book) -> Double? {
+        guard let cw = b.chapterWords, !cw.isEmpty, !b.isFinished else { return nil }
+        let idx = min(max(0, b.position), cw.count - 1)
+        let remWords = Double(cw[idx]) * (1.0 - min(0.95, max(0.0, b.scrollFraction)))
+        return tracker.secondsToRead(words: remWords) / 60.0
+    }
+
     private var visibleBooks: [Book] {
         if case .series(let n) = filter { return library.booksInSeries(n) }
-        return library.sortedBooks.filter { b in
-            filter.matches(b) && (search.isEmpty
+        let base = library.sortedBooks.filter { b in
+            let okTime: Bool = if let budget = timeBudgetMin {
+                if let mins = nextChapterMinutes(b) { mins <= Double(budget) * 1.25 } else { false }
+            } else { true }
+            return okTime && filter.matches(b) && (search.isEmpty
                 || b.title.localizedCaseInsensitiveContains(search)
                 || b.author.localizedCaseInsensitiveContains(search)
                 || (b.tags ?? []).contains { $0.localizedCaseInsensitiveContains(search) })
         }
+        if let budget = timeBudgetMin {
+            return base.sorted { abs((nextChapterMinutes($0) ?? 999) - Double(budget)) < abs((nextChapterMinutes($1) ?? 999) - Double(budget)) }
+        }
+        return base
     }
 
     /// Kitabın örnek metninden "ne hakkında" ön bilgisi üretir (kitabı açmadan).
@@ -122,7 +138,7 @@ struct LibraryView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 28)], spacing: 32) {
                         ForEach(visibleBooks) { book in
                             NavigationLink(value: book.id) {
-                                BookCard(book: book).opacity(findingCover == book.id ? 0.5 : 1)
+                                LibraryBookCard(book: book).opacity(findingCover == book.id ? 0.5 : 1)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -183,7 +199,7 @@ struct LibraryView: View {
                 path.append(id)
             }
             .onAppear {
-                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, knownWords: knownWords, bookCards: bookCards, tracker: tracker, settings: settings)
+                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, knownWords: knownWords, bookCards: bookCards, journal: journal, tracker: tracker, settings: settings)
                 sync.syncSoon()
                 WidgetBridge.update(library: library, tracker: tracker, settings: settings)
             }
@@ -293,6 +309,7 @@ struct LibraryView: View {
         vocab.deleteBook(b.id)
         bookmarks.deleteBook(b.id)
         bookCards.deleteBook(b.id)
+        journal.deleteBook(b.id)
         library.deleteEverywhere(b)
         sync.syncSoon()
         if case .tag(let t) = filter, !library.allTags.contains(t) { filter = .all }
@@ -306,6 +323,7 @@ struct LibraryView: View {
             vocab.deleteBook(b.id)
             bookmarks.deleteBook(b.id)
             bookCards.deleteBook(b.id)
+            journal.deleteBook(b.id)
         }
         library.delete(b)
         if case .tag(let t) = filter, !library.allTags.contains(t) { filter = .all }
@@ -314,23 +332,43 @@ struct LibraryView: View {
     }
 
     private var filterChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach([LibraryFilter.all, .reading, .unread, .finished] + library.allTags.map { LibraryFilter.tag($0) }
-                        + library.allSeries.map { LibraryFilter.series($0) } + library.allCollections.map { LibraryFilter.collection($0) }, id: \.self) { f in
-                    Button { withAnimation { filter = f } } label: {
-                        HStack(spacing: 4) {
-                            if case .tag = f { Image(systemName: "tag.fill").font(.caption2) }
-                            if case .series = f { Image(systemName: "books.vertical.fill").font(.caption2) }
-                            if case .collection = f { Image(systemName: "folder.fill").font(.caption2) }
-                            Text(f.title)
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([LibraryFilter.all, .reading, .unread, .finished] + library.allTags.map { LibraryFilter.tag($0) }
+                            + library.allSeries.map { LibraryFilter.series($0) } + library.allCollections.map { LibraryFilter.collection($0) }, id: \.self) { f in
+                        Button { withAnimation { filter = f } } label: {
+                            HStack(spacing: 4) {
+                                if case .tag = f { Image(systemName: "tag.fill").font(.caption2) }
+                                if case .series = f { Image(systemName: "books.vertical.fill").font(.caption2) }
+                                if case .collection = f { Image(systemName: "folder.fill").font(.caption2) }
+                                Text(f.title)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(filter == f ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
+                            .foregroundStyle(filter == f ? Color.white : Color.primary)
                         }
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(filter == f ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
-                        .foregroundStyle(filter == f ? Color.white : Color.primary)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Label("Vaktim var:", systemImage: "clock")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ForEach([10, 20, 45], id: \.self) { m in
+                        let selected = timeBudgetMin == m
+                        Button { withAnimation { timeBudgetMin = selected ? nil : m } } label: {
+                            Text("~\(m) dk")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(selected ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -479,7 +517,7 @@ struct CloudDownloadView: View {
     }
 }
 
-struct BookCard: View {
+struct LibraryBookCard: View {
     let book: Book
 
     var body: some View {

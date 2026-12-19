@@ -34,6 +34,7 @@ Hepsi UTF-8 JSON, tarihler ISO-8601 (`2026-11-06T01:30:00Z`), anahtarlar sıral�
 | `cover-<KİTAPID>.jpg` | Kapak | Yoksa yükle; kapağı olmayan cihaz indirir. |
 | `known-words.json` | `{version, items:[KnownWord], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (dil öğrenme modunda "bildiğim kelimeler"). |
 | `bookcards.json` | `{version, items:[BookCard], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (kitap içi bilgi kartları: kişi, yer, kavram). |
+| `journal.json` | `{version, items:[JournalEntry], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (bölüm sonu okuma günlüğü notları ve hisleri). |
 | `settings.json` | `updatedAt` + ayarlar | `updatedAt` yeni olan kazanır. **Yalnızca `highlightColor` uygulanır**; tema, yazı tipi/boyutu, satır aralığı, kenar boşluğu, kolon ve okuma modu cihaza özeldir (ekranlar farklı), dosyada yer alsa da diğer cihaza uygulanmaz. |
 
 Her senkronda sıra: uzak dosyayı indir → yerelle birleştir → yereli güncelle → birleşik sonucu,
@@ -58,6 +59,9 @@ Eski istemciler bilmedikleri alanları yok sayar; yeni istemciler alan yoksa var
 
 ### BookCard
 `id` (UUID), `bookID`, `name`, `kind` (`person|place|concept|org|other`), `aliases?` (metin listesi), `summary` (okunan yere kadar), `firstChapter?` (EPUB bölüm indeksi) / `firstPage?` (PDF sayfa indeksi, 0'dan), `asOfChapter?` / `asOfPage?` (özetin yazıldığı konum), `createdAt`, `updatedAt`. Okuyucu, yalnızca `firstChapter`/`firstPage`'i okunan konumdan ileride olmayan kartları gösterir (spoiler koruması).
+
+### JournalEntry
+`id` (UUID), `bookID`, `chapter` (0'dan bölüm/sayfa indeksi), `chapterTitle`, `mood?` (isteğe bağlı kısa duygu etiketi/emoji), `note` (okurun bölüm sonu 1-2 cümlelik izlenimi), `createdAt`, `updatedAt`. Silme: `deleted[id]`. Eski istemciler `journal.json` dosyasını yok sayar.
 
 ### Highlight
 `id, bookID, bookTitle, text, note, color(yellow|green|blue|pink|orange), style?(highlight|underline|wavy; yoksa highlight), kind?(boşsa kullanıcı vurgusu; "insight" ise yapay zekâ içgörüsü: yalnızca bölüm/sayfa konumu taşır, metinde işaretlenmez), createdAt, updatedAt, location`

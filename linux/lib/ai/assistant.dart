@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../model/vocab.dart';
 import 'llm_client.dart';
+import 'prompts.dart';
 
 class AIRequest {
   final String title, system, user;
@@ -11,6 +12,8 @@ class AIRequest {
   final int maxTokens;
   final String? cacheKey;
   final VocabDraft? vocab;
+  final String? imageBase64;
+  final String imageMime;
   const AIRequest({
     required this.title,
     required this.system,
@@ -19,10 +22,18 @@ class AIRequest {
     this.maxTokens = 2048,
     this.cacheKey,
     this.vocab,
+    this.imageBase64,
+    this.imageMime = 'image/png',
   });
 }
 
-/// Seçili metin için açıklama/çeviri paneli: akışlı yanıt, önbellek ve hata/yeniden dene.
+class AIFollowUp {
+  final bool isUser;
+  String text;
+  AIFollowUp({required this.isUser, required this.text});
+}
+
+/// Seçili metin için açıklama/çeviri paneli: akışlı yanıt, takip sohbeti, önbellek ve hata/yeniden dene.
 class AIAssistant extends ChangeNotifier {
   final LLMClient client;
   final ResponseCache cache;
@@ -31,6 +42,7 @@ class AIAssistant extends ChangeNotifier {
   bool isPresented = false;
   String title = '';
   String text = '';
+  List<AIFollowUp> followUps = [];
   bool isStreaming = false;
   String? error;
   VocabDraft? vocabDraft;
@@ -39,6 +51,8 @@ class AIAssistant extends ChangeNotifier {
   AIRequest? _last;
   int _gen = 0;
 
+  bool get canFollowUp => _last != null && text.isNotEmpty && error == null;
+
   void start(AIRequest req) {
     _sub?.cancel();
     _last = req;
@@ -46,6 +60,7 @@ class AIAssistant extends ChangeNotifier {
     vocabDraft = req.vocab;
     title = req.title;
     text = '';
+    followUps = [];
     error = null;
     isPresented = true;
 
@@ -62,7 +77,9 @@ class AIAssistant extends ChangeNotifier {
     isStreaming = true;
     notifyListeners();
     final sb = StringBuffer();
-    _sub = client.stream(req.config, system: req.system, user: req.user, maxTokens: req.maxTokens).listen(
+    _sub = client
+        .stream(req.config, system: req.system, user: req.user, maxTokens: req.maxTokens, imageBase64: req.imageBase64, imageMime: req.imageMime)
+        .listen(
       (chunk) {
         if (gen != _gen) return;
         sb.write(chunk);
@@ -86,11 +103,58 @@ class AIAssistant extends ChangeNotifier {
     );
   }
 
+  /// Mevcut açıklama/izleme bağlamında takip sorusu sorar.
+  void askFollowUp(String question) {
+    final trimmed = question.trim();
+    final req = _last;
+    if (trimmed.isEmpty || isStreaming || req == null || text.isEmpty) return;
+
+    _sub?.cancel();
+    final gen = ++_gen;
+    error = null;
+    followUps = [...followUps, AIFollowUp(isUser: true, text: trimmed)];
+    final turns = <ChatTurn>[
+      ChatTurn(true, req.user),
+      ChatTurn(false, text),
+      for (final m in followUps)
+        if (m.text.isNotEmpty) ChatTurn(m.isUser, m.text),
+    ];
+    final reply = AIFollowUp(isUser: false, text: '');
+    followUps = [...followUps, reply];
+    isStreaming = true;
+    notifyListeners();
+
+    final sb = StringBuffer();
+    _sub = client.streamChat(req.config, system: Prompts.technicalSystem, context: '', turns: turns, maxTokens: req.maxTokens).listen(
+      (chunk) {
+        if (gen != _gen) return;
+        sb.write(chunk);
+        reply.text = sb.toString();
+        notifyListeners();
+      },
+      onError: (Object e) {
+        if (gen != _gen) return;
+        error = e is LLMException ? e.message : '$e';
+        if (reply.text.isEmpty) followUps = followUps.where((x) => !identical(x, reply)).toList();
+        isStreaming = false;
+        notifyListeners();
+      },
+      onDone: () {
+        if (gen != _gen) return;
+        isStreaming = false;
+        notifyListeners();
+      },
+      cancelOnError: true,
+    );
+  }
+
   void showError(String t, String message) {
     cancel();
+    _last = null;
     vocabDraft = null;
     title = t;
     text = '';
+    followUps = [];
     error = message;
     isPresented = true;
     notifyListeners();

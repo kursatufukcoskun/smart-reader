@@ -548,6 +548,24 @@ private fun LanguageSettingsCard(settings: ReaderSettings, state: com.kursat.rea
                     onCheckedChange = { v -> settings.update { it.copy(ttsShowInPage = v) } }
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Teknik filtre (kod ve atıfları atla)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Kod bloklarını, URL'leri ve [12] / (Yazar, 2024) atıflarını sesli okumada atlar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.ttsTechFilter,
+                    onCheckedChange = { v -> settings.update { it.copy(ttsTechFilter = v) } }
+                )
+            }
             if (state.ttsEngine == com.kursat.reader.model.TTSEngine.gemini) {
                 ChoiceRow(
                     title = "Gemini sesi",

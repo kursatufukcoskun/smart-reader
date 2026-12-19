@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import Combine
 
-enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, range, known, card }
+enum SelectionAction { case explain, translateParagraph, highlight, note, grammar, dictionary, xray, critique, trace, range, known, card }
 
 /// Seçim menüsüne "Açıkla / Paragrafı Çevir" ekleyen WKWebView.
 final class ReaderWebView: WKWebView {
@@ -108,6 +108,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     // Dil öğrenme, kitap kartları, hız okuma (yükleyici bağlar)
     var knownWords: KnownWordStore?
     var bookCards: BookCardStore?
+    weak var focus: FocusController?
     @Published var glossTap: GlossTap?
     @Published var cardsOpen = false
     @Published var cardsFocus: UUID?
@@ -116,6 +117,10 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     // Sözlük, dipnot, arama
     @Published var dictionaryTerm: DictionaryTerm?
     @Published var footnote: FootnoteInfo?
+    @Published var chapterDensity: [Int: Int] = [:]
+    private var densityLoaded = false
+    struct PendingCodeConvert: Identifiable { let id = UUID(); let code: String; let context: String }
+    @Published var pendingCodeConvert: PendingCodeConvert?
     let search = BookSearchModel()
     private var searchTexts: [String]?
     private var pendingFind: (query: String, occurrence: Int, before: String)?
@@ -334,6 +339,12 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     /// Bir atlamadan önce çağrılır: ilk atlamada mevcut yeri dönüş noktası olarak saklar
     /// (arka arkaya atlamalarda en baştaki yer korunur).
+    func jumpToChapter(_ ch: Int) {
+        guard ch >= 0, ch < package.spine.count else { return }
+        markReturnPoint()
+        loadChapter(ch)
+    }
+
     private func markReturnPoint() {
         if returnPoint == nil { returnPoint = ReturnPoint(chapter: chapterIndex, fraction: scrollFraction) }
     }
@@ -380,6 +391,10 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         library.update(b)
         if b.chapterWords != nil {
             if restored { tracker.moved(to: b.wordPosition) } else { tracker.jumped(to: b.wordPosition) }
+        }
+        if restored {
+            let atEnd = scrollFraction >= 0.92 || (settings.readingMode == .paged && pageTotal > 0 && pageCur >= pageTotal)
+            focus?.onReadingProgress(bookID: b.id, chapterIndex: chapterIndex, atChapterEnd: atEnd)
         }
     }
 
@@ -479,6 +494,28 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
             if let s = body["id"] as? String, let id = UUID(uuidString: s), let h = highlights.highlight(id) {
                 editing = EditingHighlight(highlight: h, focusNote: false)
             }
+        case "copy":
+            if let txt = body["text"] as? String, !txt.isEmpty {
+                UIPasteboard.general.string = txt
+                toast = "Kod kopyalandı"
+            }
+        case "codeAnalyze":
+            if let code = body["code"] as? String, !code.isEmpty {
+                analyzeCodeBlock(code: code, context: body["context"] as? String ?? "")
+            }
+        case "codeConvert":
+            if let code = body["code"] as? String, !code.isEmpty {
+                pendingCodeConvert = PendingCodeConvert(code: code, context: body["context"] as? String ?? "")
+            }
+        case "pacerEnd":
+            if pacerOpen && pacerRunning {
+                if chapterIndex < package.spine.count - 1 {
+                    nextChapter()
+                } else {
+                    pacerRunning = false
+                    toast = "Kitap sonuna ulaşıldı"
+                }
+            }
         case "edge":
             if body["dir"] as? String == "next" { nextChapter() }
             else if chapterIndex > 0 { loadChapter(chapterIndex - 1, fraction: 1) }
@@ -545,6 +582,14 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
                     config: settings.config(.smart),
                     maxTokens: 2048,
                     cacheKey: ResponseCache.key("critique", settings.config(.smart).cacheID, sel.text, sel.paragraph)))
+            case .trace:
+                ai.start(AIRequest(
+                    title: "Örnekle izle",
+                    system: Prompts.technicalSystem,
+                    user: Prompts.trace(passage: sel.text, paragraph: sel.paragraph, bookTitle: book.title),
+                    config: settings.config(.smart),
+                    maxTokens: 2048,
+                    cacheKey: ResponseCache.key("trace2", settings.config(.smart).cacheID, sel.text, sel.paragraph)))
             case .grammar:
                 let words = sel.text.split(whereSeparator: \.isWhitespace).count
                 let target = words >= 4 ? sel.text : sel.paragraph
@@ -606,10 +651,16 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published var glossesHidden = false
     private var appliedBionic: Bool?
     private var appliedRuler: Bool?
+    private var appliedParaFocus: Bool?
 
-    /// Okuma yardımcılarını (biyonik, odaklayıcı) sayfaya uygular; `force` ile yeni bölüm yüklenince yeniden.
+    @Published var pacerOpen = false
+    @Published var pacerRunning = false
+    @Published var pacerWpm = 220
+    @Published var pacerFromTracker = false
+
+    /// Okuma yardımcılarını (biyonik, odaklayıcı, paragraf odaklama, pacer) sayfaya uygular; `force` ile yeni bölüm yüklenince yeniden.
     private func applyReadingAids(force: Bool = false) {
-        if force { appliedBionic = nil; appliedRuler = nil }
+        if force { appliedBionic = nil; appliedRuler = nil; appliedParaFocus = nil }
         if appliedBionic != settings.bionic {
             appliedBionic = settings.bionic
             webView.evaluateJavaScript("window.__llmSetBionic(\(settings.bionic))", completionHandler: nil)
@@ -618,6 +669,107 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
             appliedRuler = settings.readingRuler
             webView.evaluateJavaScript("window.__llmSetRuler(\(settings.readingRuler), \(settings.rulerFraction))", completionHandler: nil)
         }
+        if appliedParaFocus != settings.paragraphFocus {
+            appliedParaFocus = settings.paragraphFocus
+            webView.evaluateJavaScript("if (window.__llmSetParaFocus) window.__llmSetParaFocus(\(settings.paragraphFocus))", completionHandler: nil)
+        }
+        if force && pacerOpen && pacerRunning {
+            webView.evaluateJavaScript("if (window.__llmSetPacer) window.__llmSetPacer(true, \(pacerWpm))", completionHandler: nil)
+        }
+    }
+
+    /// İçindekiler için bölüm teknik yoğunluğu (<pre>, <table>, <img>, <svg>, <math> sayısı).
+    func ensureChapterDensity() {
+        guard !densityLoaded else { return }
+        densityLoaded = true
+        let urls = package.spine.map(\.url)
+        Task {
+            let map: [Int: Int] = await Task.detached(priority: .utility) {
+                guard let re = try? NSRegularExpression(pattern: #"<(?:pre|table|img|svg|math)\b"#, options: .caseInsensitive) else { return [:] }
+                var out: [Int: Int] = [:]
+                for (i, u) in urls.enumerated() {
+                    if let html = try? String(contentsOf: u, encoding: .utf8) {
+                        out[i] = re.numberOfMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length))
+                    }
+                }
+                return out
+            }.value
+            self.chapterDensity = map
+        }
+    }
+
+    /// Bölümün düz metnini önbellekten veya diskten döndürür (bölünmüş referans bölmesi için).
+    func chapterPlainText(_ index: Int) async -> String {
+        guard index >= 0 && index < package.spine.count else { return "" }
+        if let cached = chapterTexts[index] { return cached }
+        let url = package.spine[index].url
+        let t = await Task.detached(priority: .utility) { HTMLText.extract(from: url) }.value
+        if !t.isEmpty { chapterTexts[index] = t }
+        return t
+    }
+
+    func analyzeCodeBlock(code: String, context: String) {
+        let smart = settings.config(.smart)
+        ai.start(AIRequest(
+            title: "Kod analizi",
+            system: Prompts.technicalSystem,
+            user: Prompts.codeAnalyze(code: code, context: context, bookTitle: book.title),
+            config: smart,
+            maxTokens: 2048,
+            cacheKey: ResponseCache.key("code2", smart.cacheID, code)))
+    }
+
+    func convertCodeBlock(code: String, context: String, targetLang: String) {
+        pendingCodeConvert = nil
+        let smart = settings.config(.smart)
+        ai.start(AIRequest(
+            title: "Kod dönüştürme (\(targetLang))",
+            system: Prompts.codeConvertSystem,
+            user: Prompts.codeConvert(code: code, targetLang: targetLang, context: context, bookTitle: book.title),
+            config: smart,
+            maxTokens: 2400,
+            cacheKey: ResponseCache.key("codeconv", smart.cacheID, targetLang, code)))
+    }
+
+    func openPacer() {
+        if pacerOpen { closePacer(); return }
+        let saved = settings.pacerWpm
+        if saved > 0 {
+            pacerWpm = min(600, max(80, saved))
+            pacerFromTracker = false
+        } else if tracker.hasSpeedData {
+            pacerWpm = min(500, max(100, Int((tracker.wordsPerMinute / 10).rounded()) * 10))
+            pacerFromTracker = true
+        } else {
+            pacerWpm = 220
+            pacerFromTracker = false
+        }
+        pacerOpen = true
+        pacerRunning = true
+        webView.evaluateJavaScript("if (window.__llmSetPacer) window.__llmSetPacer(true, \(pacerWpm))", completionHandler: nil)
+    }
+
+    func togglePacerPlay() {
+        guard pacerOpen else { return }
+        pacerRunning.toggle()
+        webView.evaluateJavaScript("if (window.__llmSetPacer) window.__llmSetPacer(\(pacerRunning), \(pacerWpm))", completionHandler: nil)
+    }
+
+    func adjustPacerWpm(_ delta: Int) {
+        pacerWpm = min(600, max(80, pacerWpm + delta))
+        pacerFromTracker = false
+        settings.pacerWpm = pacerWpm
+        webView.evaluateJavaScript("if (window.__llmSetPacer) window.__llmSetPacer(\(pacerRunning), \(pacerWpm))", completionHandler: nil)
+    }
+
+    func closePacer() {
+        pacerOpen = false
+        pacerRunning = false
+        webView.evaluateJavaScript("if (window.__llmSetPacer) window.__llmSetPacer(false, \(pacerWpm))", completionHandler: nil)
+    }
+
+    func stepParagraph(_ dir: Int) {
+        webView.evaluateJavaScript("if (window.__llmParaStep) window.__llmParaStep(\(dir))", completionHandler: nil)
     }
 
     func glossVisible(silent: Bool = false) {
@@ -961,7 +1113,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     // MARK: - Vurgular
 
-    private func chapterTitle(_ i: Int) -> String {
+    func chapterTitle(_ i: Int) -> String {
         package.toc.first(where: { $0.spineIndex == i })?.title ?? "Bölüm \(i + 1)"
     }
 
@@ -1284,6 +1436,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
           (document.head || document.documentElement).appendChild(s);
         }
         s.textContent = css;
+        if (typeof window.__llmDecorateTech === 'function') window.__llmDecorateTech();
       };
 
       window.__llmSelection = function () {
@@ -1443,7 +1596,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
         while ((n = w.nextNode())) {
           var p = n.parentElement;
-          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt')) continue;
+          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock, #llm-lb')) continue;
           out.push(n);
         }
         return out;
@@ -1476,7 +1629,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
           var r = document.caretRangeFromPoint(x, y + offs[i]);
           if (!r || r.startContainer.nodeType !== 3) continue;
           var p = r.startContainer.parentElement;
-          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt')) continue;
+          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock, #llm-lb')) continue;
           return { n: r.startContainer, o: r.startOffset };
         }
         return null;
@@ -1784,9 +1937,159 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
             setTimeout(function () { if (lastTap === tp && lb) closeLightbox(); }, 330);
           }
         }, { passive: false });
+        var pinBtn = document.createElement('button');
+        pinBtn.textContent = '📌 Sabitle';
+        pinBtn.style.cssText = 'position:absolute;top:16px;right:16px;z-index:10;border:none;border-radius:99px;padding:8px 14px;background:rgba(255,255,255,0.18);color:#fff;font:600 13px/1 -apple-system,sans-serif;cursor:pointer;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);';
+        function pinTap(e) {
+          e.stopPropagation(); e.preventDefault();
+          var alt = img.getAttribute('alt') || 'Sabit şekil';
+          closeLightbox();
+          window.__llmPin('img', src, alt);
+        }
+        pinBtn.addEventListener('click', pinTap);
+        pinBtn.addEventListener('touchend', pinTap, { passive: false });
+        pinBtn.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
+        lb.appendChild(pinBtn);
         (document.body || document.documentElement).appendChild(lb);
       }
       window.__llmCloseLightbox = closeLightbox;
+
+      // ---- Şekil / Tablo / Kod sabitleme (Pin-to-Screen) ----
+      var pinDock = null, pinCollapsed = false;
+      window.__llmUnpin = function () { if (pinDock) { pinDock.remove(); pinDock = null; pinCollapsed = false; } };
+      window.__llmPin = function (kind, payload, title) {
+        window.__llmUnpin();
+        pinCollapsed = false;
+        var d = document.createElement('div');
+        d.id = 'llm-pin-dock';
+        var maxW = Math.min(420, Math.round(window.innerWidth * 0.88));
+        var maxH = Math.round(window.innerHeight * 0.42);
+        d.style.cssText = 'position:fixed;top:14px;right:14px;width:' + maxW + 'px;max-height:' + maxH + 'px;z-index:2147483000;border-radius:12px;background:rgba(24,24,28,0.94);color:#f2f2f7;box-shadow:0 8px 28px rgba(0,0,0,0.38);display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(255,255,255,0.16);font-family:-apple-system,sans-serif;';
+        var hdr = document.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;gap:6px;padding:7px 10px;background:rgba(255,255,255,0.08);cursor:move;touch-action:none;user-select:none;-webkit-user-select:none;';
+        var ttl = document.createElement('span');
+        ttl.textContent = '📌 ' + (title || 'Sabit referans');
+        ttl.style.cssText = 'flex:1;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        var btnStyle = 'border:none;background:rgba(255,255,255,0.14);color:#fff;border-radius:99px;padding:3px 8px;font-size:12px;cursor:pointer;';
+        var colBtn = document.createElement('button');
+        colBtn.textContent = '−';
+        colBtn.style.cssText = btnStyle;
+        var clsBtn = document.createElement('button');
+        clsBtn.textContent = '✕';
+        clsBtn.style.cssText = btnStyle;
+        hdr.appendChild(ttl); hdr.appendChild(colBtn); hdr.appendChild(clsBtn);
+        var body = document.createElement('div');
+        body.style.cssText = 'overflow:auto;padding:8px;max-height:' + (maxH - 36) + 'px;background:#16161a;';
+        if (kind === 'img') {
+          var im = document.createElement('img');
+          im.src = payload;
+          im.style.cssText = 'display:block;width:100%;height:auto;border-radius:6px;background:#fff;';
+          body.appendChild(im);
+        } else if (kind === 'code') {
+          var pr = document.createElement('pre');
+          pr.textContent = payload;
+          pr.style.cssText = 'margin:0!important;padding:8px!important;background:transparent!important;border:none!important;color:#e8e8ed!important;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace!important;white-space:pre!important;';
+          body.appendChild(pr);
+        } else {
+          var wrap = document.createElement('div');
+          wrap.innerHTML = payload;
+          wrap.style.cssText = 'font-size:12px;color:#f2f2f7;';
+          body.appendChild(wrap);
+        }
+        d.appendChild(hdr); d.appendChild(body);
+        function stopEv(e) { e.stopPropagation(); }
+        d.addEventListener('touchstart', stopEv, { passive: true });
+        d.addEventListener('touchend', stopEv, { passive: true });
+        d.addEventListener('click', stopEv);
+        colBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          pinCollapsed = !pinCollapsed;
+          body.style.display = pinCollapsed ? 'none' : 'block';
+          d.style.width = pinCollapsed ? '180px' : (maxW + 'px');
+          colBtn.textContent = pinCollapsed ? '+' : '−';
+        });
+        clsBtn.addEventListener('click', function (e) { e.stopPropagation(); window.__llmUnpin(); });
+        var drag = null;
+        function startDrag(cx, cy) {
+          var r = d.getBoundingClientRect();
+          d.style.left = r.left + 'px'; d.style.top = r.top + 'px'; d.style.right = 'auto';
+          drag = { x: cx, y: cy, l: r.left, t: r.top };
+        }
+        function moveDrag(cx, cy) {
+          if (!drag) return;
+          var nl = Math.max(4, Math.min(window.innerWidth - 80, drag.l + cx - drag.x));
+          var nt = Math.max(4, Math.min(window.innerHeight - 40, drag.t + cy - drag.y));
+          d.style.left = nl + 'px'; d.style.top = nt + 'px';
+        }
+        hdr.addEventListener('mousedown', function (e) { if (e.target.tagName === 'BUTTON') return; e.preventDefault(); startDrag(e.clientX, e.clientY); });
+        window.addEventListener('mousemove', function (e) { if (drag) moveDrag(e.clientX, e.clientY); });
+        window.addEventListener('mouseup', function () { drag = null; });
+        hdr.addEventListener('touchstart', function (e) { if (e.target.tagName === 'BUTTON' || e.touches.length !== 1) return; e.stopPropagation(); startDrag(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+        hdr.addEventListener('touchmove', function (e) { if (!drag || e.touches.length !== 1) return; e.stopPropagation(); e.preventDefault(); moveDrag(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+        hdr.addEventListener('touchend', function () { drag = null; }, { passive: true });
+        document.documentElement.appendChild(d);
+        pinDock = d;
+      };
+
+      // ---- Teknik kitap yardımcıları: <pre> kod araç çubuğu ve <table> sabitleme ----
+      window.__llmDecorateTech = function () {
+        if (!document.body) return;
+        document.querySelectorAll('pre').forEach(function (pre) {
+          if (pre.getAttribute('data-llm-tech') || pre.closest('#llm-pin-dock, .llm-tr')) return;
+          var raw = (pre.innerText || pre.textContent || '').trim();
+          if (raw.length < 16) return;
+          pre.setAttribute('data-llm-tech', '1');
+          var bar = document.createElement('div');
+          bar.className = 'llm-code-bar';
+          function mk(label, fn) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            b.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
+            b.addEventListener('touchend', function (e) { e.stopPropagation(); e.preventDefault(); fn(b); }, { passive: false });
+            b.addEventListener('click', function (e) { e.stopPropagation(); e.preventDefault(); fn(b); });
+            return b;
+          }
+          bar.appendChild(mk('Kopyala', function (b) {
+            post({ type: 'copy', text: raw });
+            b.textContent = '✓';
+            setTimeout(function () { b.textContent = 'Kopyala'; }, 1200);
+          }));
+          bar.appendChild(mk('İzle', function () {
+            var prev = pre.previousElementSibling ? plain(pre.previousElementSibling).slice(0, 600) : '';
+            post({ type: 'codeAnalyze', code: raw.slice(0, 6000), context: prev });
+          }));
+          bar.appendChild(mk('Dönüştür', function () {
+            var prev = pre.previousElementSibling ? plain(pre.previousElementSibling).slice(0, 600) : '';
+            post({ type: 'codeConvert', code: raw.slice(0, 6000), context: prev });
+          }));
+          bar.appendChild(mk('📌', function () {
+            window.__llmPin('code', raw.slice(0, 6000), 'Kod bloğu');
+          }));
+          pre.appendChild(bar);
+        });
+        document.querySelectorAll('table').forEach(function (tbl) {
+          if (tbl.getAttribute('data-llm-tech') || tbl.closest('#llm-pin-dock, .llm-tr')) return;
+          if (tbl.querySelectorAll('tr').length < 2) return;
+          tbl.setAttribute('data-llm-tech', '1');
+          var wrap = document.createElement('div');
+          wrap.className = 'llm-tbl-wrap';
+          tbl.parentNode.insertBefore(wrap, tbl);
+          wrap.appendChild(tbl);
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'llm-tbl-pin';
+          b.textContent = '📌 Sabitle';
+          function doPin(e) {
+            e.stopPropagation(); e.preventDefault();
+            window.__llmPin('table', tbl.outerHTML, 'Tablo');
+          }
+          b.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
+          b.addEventListener('touchend', doPin, { passive: false });
+          b.addEventListener('click', doPin);
+          wrap.appendChild(b);
+        });
+      };
 
 
       // ---- Biyonik okuma: kelimelerin ilk harflerini kalın yapar (metin düğümlerinin birleşik metni değişmez) ----
@@ -1810,7 +2113,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
         while ((n = w.nextNode())) {
           var p = n.parentElement;
-          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt, code, pre, #llm-lb, #llm-ruler')) continue;
+          if (!p || p.closest('.llm-tr, script, style, #llm-end, rt, code, pre, #llm-lb, #llm-ruler, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock')) continue;
           if (!/[\p{L}\p{N}]/u.test(n.nodeValue)) continue;
           nodes.push(n);
         }
@@ -1880,6 +2183,166 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         rulerPlace = place;
         window.addEventListener('resize', place);
         place();
+      };
+
+      // ---- Paragraf odaklama (dimming / typewriter) ----
+      var pfOn = false, pfActive = null, pfRaf = 0;
+      function pfBlocks() {
+        var out = [];
+        document.querySelectorAll(BLOCKS).forEach(function (el) {
+          if (el.closest('.llm-tr') || el.querySelector(BLOCKS)) return;
+          if (el.getBoundingClientRect().height < 4) return;
+          out.push(el);
+        });
+        return out;
+      }
+      function pfHighlight(el) {
+        if (pfActive === el) return;
+        if (pfActive) pfActive.classList.remove('llm-pf-active');
+        pfActive = el;
+        if (pfActive) pfActive.classList.add('llm-pf-active');
+      }
+      function pfSync() {
+        pfRaf = 0;
+        if (!pfOn) return;
+        var list = pfBlocks();
+        if (!list.length) return;
+        var targetY = window.innerHeight * 0.38;
+        var best = list[0], bestDist = 1e9;
+        for (var i = 0; i < list.length; i++) {
+          var r = list[i].getBoundingClientRect();
+          if (mode === 'paged' && (r.right < 0 || r.left > window.innerWidth)) continue;
+          var mid = r.top + r.height * 0.4;
+          var d = Math.abs(mid - targetY);
+          if (d < bestDist) { bestDist = d; best = list[i]; }
+        }
+        pfHighlight(best);
+      }
+      function pfOnScroll() {
+        if (!pfOn || pfRaf) return;
+        pfRaf = requestAnimationFrame(pfSync);
+      }
+      function pfOnTap(e) {
+        if (!pfOn) return;
+        var sel = window.getSelection();
+        if (sel && sel.toString().trim().length > 0) return;
+        var b = e.target && e.target.closest && e.target.closest(BLOCKS);
+        if (!b || b.closest('.llm-tr')) return;
+        pfHighlight(b);
+      }
+      window.__llmParaStep = function (dir) {
+        if (!pfOn) return;
+        var list = pfBlocks();
+        if (!list.length) return;
+        var idx = pfActive ? list.indexOf(pfActive) : -1;
+        var next = list[Math.max(0, Math.min(list.length - 1, idx + (dir > 0 ? 1 : -1)))];
+        if (!next) return;
+        pfHighlight(next);
+        var r = next.getBoundingClientRect();
+        if (mode === 'paged') {
+          measure();
+          var p = Math.floor((r.left + window.scrollX + 2) / pageW());
+          if (p !== curPage) goPage(p, true);
+        } else {
+          window.scrollTo({ top: Math.max(0, window.scrollY + r.top - window.innerHeight * 0.32), behavior: smooth ? 'smooth' : 'auto' });
+        }
+      };
+      window.__llmSetParaFocus = function (on) {
+        pfOn = !!on;
+        if (!document.body) return;
+        var st = document.getElementById('llm-pfocus-style');
+        if (!pfOn) {
+          document.body.classList.remove('llm-pfocus');
+          pfHighlight(null);
+          if (st) st.remove();
+          window.removeEventListener('scroll', pfOnScroll);
+          document.removeEventListener('click', pfOnTap);
+          return;
+        }
+        if (!st) {
+          st = document.createElement('style');
+          st.id = 'llm-pfocus-style';
+          st.textContent =
+            'body.llm-pfocus p, body.llm-pfocus li, body.llm-pfocus blockquote, body.llm-pfocus h1, body.llm-pfocus h2, body.llm-pfocus h3, body.llm-pfocus h4 { opacity: 0.34 !important; transition: opacity 0.22s ease; }' +
+            'body.llm-pfocus .llm-pf-active, body.llm-pfocus .llm-pf-active * { opacity: 1 !important; }' +
+            'body.llm-pfocus .llm-tr { opacity: 0.92 !important; }';
+          (document.head || document.documentElement).appendChild(st);
+        }
+        document.body.classList.add('llm-pfocus');
+        window.addEventListener('scroll', pfOnScroll, { passive: true });
+        document.addEventListener('click', pfOnTap, { passive: true });
+        pfSync();
+      };
+
+      // ---- Akıllı Pacer (WPM tabanlı otomatik akış) ----
+      var pacerOn = false, pacerWpm = 220, pacerRaf = 0, pacerLast = 0, pacerAccum = 0, pacerHoldUntil = 0, pacerPageElapsed = 0;
+      function pacerHold() { if (pacerOn) pacerHoldUntil = performance.now() + 1800; }
+      function pacerChapterWords() {
+        var t = (document.body ? (document.body.innerText || '') : '').trim();
+        return t ? t.split(/\s+/).length : 0;
+      }
+      function pacerTick(now) {
+        pacerRaf = 0;
+        if (!pacerOn) return;
+        var dt = pacerLast ? Math.min(0.12, (now - pacerLast) / 1000) : 0;
+        pacerLast = now;
+        var sel = window.getSelection();
+        var selecting = sel && sel.toString().trim().length > 0;
+        if (!selecting && now >= pacerHoldUntil && dt > 0) {
+          if (mode === 'paged') {
+            measure();
+            var wordsPerPage = Math.max(40, pacerChapterWords() / Math.max(1, total));
+            var secPerPage = Math.max(3, (wordsPerPage / Math.max(60, pacerWpm)) * 60);
+            pacerPageElapsed += dt;
+            if (pacerPageElapsed >= secPerPage) {
+              pacerPageElapsed = 0;
+              if (curPage >= total - 1) {
+                post({ type: 'pacerEnd' });
+                pacerOn = false;
+                return;
+              }
+              goPage(curPage + 1, true);
+            }
+          } else {
+            var maxY = document.documentElement.scrollHeight - window.innerHeight;
+            if (maxY <= 2 || window.scrollY >= maxY - 1) {
+              post({ type: 'pacerEnd' });
+              pacerOn = false;
+              return;
+            }
+            var words = Math.max(60, pacerChapterWords());
+            var pxPerWord = document.documentElement.scrollHeight / words;
+            var pxPerSec = Math.max(8, (Math.max(60, pacerWpm) / 60) * pxPerWord);
+            pacerAccum += pxPerSec * dt;
+            var step = Math.floor(pacerAccum);
+            if (step >= 1) {
+              pacerAccum -= step;
+              window.scrollBy(0, step);
+            }
+          }
+        }
+        pacerRaf = requestAnimationFrame(pacerTick);
+      }
+      window.__llmSetPacer = function (on, wpm) {
+        if (wpm && wpm > 0) pacerWpm = wpm;
+        var want = !!on;
+        if (!want) {
+          pacerOn = false;
+          if (pacerRaf) { cancelAnimationFrame(pacerRaf); pacerRaf = 0; }
+          window.removeEventListener('wheel', pacerHold);
+          window.removeEventListener('touchstart', pacerHold);
+          return;
+        }
+        if (!pacerOn) {
+          pacerOn = true;
+          pacerLast = 0;
+          pacerAccum = 0;
+          pacerPageElapsed = 0;
+          pacerHoldUntil = 0;
+          window.addEventListener('wheel', pacerHold, { passive: true });
+          window.addEventListener('touchstart', pacerHold, { passive: true });
+          pacerRaf = requestAnimationFrame(pacerTick);
+        }
       };
 
       // ---- Kelime ipuçları: zor kelimenin üstüne <ruby> ile kısa karşılık ----
@@ -2016,7 +2479,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         if (columnCount === 2 && w >= 600) { gap = Math.max(2 * pad, 40); colW = w / 2 - gap; if (colW < 220) { colW = w - 2 * pad; gap = 2 * pad; } }
         s.textContent =
           'html{overflow:hidden!important;height:100%!important;}' +
-          'body{position:relative!important;box-sizing:border-box!important;height:' + h + 'px!important;margin:0!important;' +
+          'html body{position:relative!important;box-sizing:border-box!important;height:' + h + 'px!important;margin:0!important;' +
           'padding:28px ' + pad + 'px 28px ' + pad + 'px!important;column-width:' + colW + 'px!important;' +
           'column-gap:' + gap + 'px!important;column-fill:auto!important;overflow:visible!important;' +
           'width:auto!important;max-width:none!important;}' +
@@ -2111,7 +2574,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         if (sel && sel.toString().trim().length > 0) return;
         if (mode === 'paged' && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { turn(dx < 0 ? 1 : -1); return; }
         if (Math.abs(dx) > 10 || Math.abs(dy) > 10 || Date.now() - s.time > 350) return;
-        if (e.target && e.target.closest && e.target.closest('a')) return;
+        if (e.target && e.target.closest && e.target.closest('a, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock')) return;
         var icn = e.target && e.target.closest && e.target.closest('.llm-ic');
         if (icn) { toggleOrig(icn.closest('.llm-tr')); return; }
         var pic = e.target && e.target.tagName === 'IMG' ? e.target : null;

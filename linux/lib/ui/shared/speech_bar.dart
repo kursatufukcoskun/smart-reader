@@ -83,6 +83,14 @@ class SpeechBar extends StatelessWidget {
                       PopupMenuItem(value: 0, child: Text('Kapat')),
                     ],
                   ),
+                  IconButton(
+                    tooltip: 'Teknik filtre (kod ve atıfları atla)',
+                    icon: Icon(Icons.filter_alt, color: rs.state.ttsTechFilter ? scheme.primary : null),
+                    onPressed: () {
+                      rs.update((x) => x.copyWith(ttsTechFilter: !x.ttsTechFilter));
+                      speech.settingsChanged();
+                    },
+                  ),
                   IconButton(tooltip: 'Durdur', icon: const Icon(Icons.stop), onPressed: speech.stop),
                 ]),
               ],
@@ -148,6 +156,14 @@ class _SpeechSettingsCardState extends State<SpeechSettingsCard> {
       if (_hasSystem == false)
         const Padding(padding: EdgeInsets.only(top: 4), child: Text('Sistem sesi için `espeak-ng` ya da `speech-dispatcher` kurulu değil.', style: TextStyle(color: Colors.orange, fontSize: 12))),
       SwitchListTile(contentPadding: EdgeInsets.zero, dense: true, title: const Text('Çeviriyi sayfada da göster'), value: s.ttsShowInPage, onChanged: (v) => rs.update((x) => x.copyWith(ttsShowInPage: v))),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: const Text('Teknik filtre (kod ve atıfları atla)'),
+        subtitle: const Text('Kod bloklarını, URL’leri ve [12] / (Yazar, 2024) atıflarını sesli okumada atlar.'),
+        value: s.ttsTechFilter,
+        onChanged: (v) => rs.update((x) => x.copyWith(ttsTechFilter: v)),
+      ),
       if (s.ttsEngine == TTSEngine.gemini) ...[
         const Text('Gemini sesi'),
         const SizedBox(height: 4),

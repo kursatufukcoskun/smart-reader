@@ -3,8 +3,7 @@ import SwiftUI
 enum LibraryRoute: Hashable { case vocab, highlights, stats }
 
 private func markdown(_ s: String) -> AttributedString {
-    let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
+    RichMarkdown.inline(s, fontSize: 17)
 }
 
 /// Bağlam cümlesinde kelimeyi kalın ve renkli gösterir.
@@ -260,7 +259,7 @@ struct ReviewView: View {
         } label: {
             VStack(spacing: 2) {
                 Text(title)
-                if let id = queue.first, let e = vocab.items.first(where: { $0.id == id }) {
+                if let id = queue.first, let e = vocab.entries.first(where: { $0.id == id }) {
                     Text(vocab.previewInterval(e, grade: grade)).font(.caption2).opacity(0.85)
                 }
             }

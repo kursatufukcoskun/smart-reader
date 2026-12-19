@@ -325,12 +325,18 @@ fun BookCardsSheet(
     page: Int? = null,
     onUpdate: (suspend () -> String)? = null,
     focusId: String? = null,
+    onJump: ((Int?, Int?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val all by store.items.collectAsState()
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
+    val allBooks by app.library.books.collectAsState()
+    val allHighlights by app.highlights.items.collectAsState()
+    val allJournal by app.journal.items.collectAsState()
     var q by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf<String?>(null) }
     var showAll by remember { mutableStateOf(false) }
+    var showNetwork by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<BookCard?>(null) }
@@ -349,6 +355,7 @@ fun BookCardsSheet(
         Column(modifier = Modifier.fillMaxWidth().height(600.dp).padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Kitap kartları (${visible.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { showNetwork = true }) { Text("Ağ") }
                 if (onUpdate != null) {
                     TextButton(
                         enabled = !busy,
@@ -396,7 +403,34 @@ fun BookCardsSheet(
                             Text(c.summary, maxLines = if (open) 20 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                             if (open) {
                                 if (!c.aliases.isNullOrEmpty()) Text("Diğer adlar: ${c.aliases.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                                val cross = remember(c.id, all, allBooks, allHighlights, allJournal) {
+                                    store.crossBookMatches(c, allBooks, allHighlights, allJournal)
+                                }
+                                if (cross.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("Diğer kitaplarından bağlantılar (${cross.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            cross.forEach { m ->
+                                                Text(
+                                                    "• ${m.bookTitle} (${m.sourceKind}): ${m.snippet}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Row {
+                                    if (onJump != null && (c.firstChapter != null || c.firstPage != null)) {
+                                        TextButton(onClick = { onJump(c.firstChapter, c.firstPage); onDismiss() }) {
+                                            Text(if (c.firstChapter != null) "İlk tanım (Böl. ${c.firstChapter + 1})" else "İlk tanım (S. ${(c.firstPage ?: 0) + 1})")
+                                        }
+                                    }
                                     TextButton(onClick = { editing = c }) { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Düzenle") }
                                     TextButton(onClick = { store.delete(listOf(c.id)) }) { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sil") }
                                 }
@@ -434,6 +468,37 @@ fun BookCardsSheet(
                 }) { Text("Kaydet") }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Vazgeç") } }
+        )
+    }
+
+    if (showNetwork) {
+        val shared = remember(all, allBooks) { store.sharedConcepts(allBooks) }
+        AlertDialog(
+            onDismissRequest = { showNetwork = false },
+            title = { Text("Kitaplar arası bilgi ağı (${shared.size})") },
+            text = {
+                if (shared.isEmpty()) {
+                    Text("Henüz birden fazla kitapta ortak geçen kavram kartı yok. Farklı kitaplarda “Kitap kartları → Güncelle” kullandıkça ortak kavramlar burada otomatik bağlanır.")
+                } else {
+                    Column(
+                        modifier = Modifier.height(380.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        shared.forEach { sc ->
+                            Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${sc.name} (${sc.mentions.size} kitap)", fontWeight = FontWeight.Bold)
+                                    sc.mentions.forEach { (bt, sum) ->
+                                        Text("• $bt", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        if (sum.isNotEmpty()) Text(sum, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showNetwork = false }) { Text("Kapat") } }
         )
     }
 }

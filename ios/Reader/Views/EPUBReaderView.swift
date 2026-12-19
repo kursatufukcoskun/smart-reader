@@ -10,6 +10,7 @@ struct EPUBLoader: View {
     @EnvironmentObject var bookmarks: BookmarkStore
     @EnvironmentObject var knownWords: KnownWordStore
     @EnvironmentObject var bookCards: BookCardStore
+    @EnvironmentObject var focus: FocusController
     @State private var model: EPUBReaderModel?
     @State private var error: String?
 
@@ -31,6 +32,7 @@ struct EPUBLoader: View {
                 let m = EPUBReaderModel(book: book, package: pkg, settings: settings, library: library, highlights: highlights, bookmarks: bookmarks, tracker: tracker)
                 m.knownWords = knownWords
                 m.bookCards = bookCards
+                m.focus = focus
                 if let h = highlights.pendingJump, h.bookID == book.id {
                     highlights.pendingJump = nil
                     m.jumpAfterOpen(h)
@@ -50,10 +52,15 @@ struct EPUBReaderView: View {
     @EnvironmentObject var bookmarkStore: BookmarkStore
     @EnvironmentObject var vocab: VocabStore
     @EnvironmentObject var bookCardStore: BookCardStore
+    @EnvironmentObject var focus: FocusController
     @State private var showConflict = false
     @State private var conflictFor: Date?
     @State private var showSearch = false
     @State private var showWrapUp = false
+    @State private var showJournal = false
+    @State private var splitRefOpen = false
+    @State private var splitRefChapter = 0
+    @State private var splitRefText = ""
     @State private var showTheme = false
     @State private var showChat = false
     @State private var tocTab = 0
@@ -62,23 +69,96 @@ struct EPUBReaderView: View {
     @State private var chrome = false
     @EnvironmentObject var tracker: ReadingTracker
 
+    /// Herhangi bir alt/modal sheet açık mı?
+    private var hasActiveSheet: Bool {
+        model.ai.isPresented || showTOC || showChat || showSearch || showJournal || showWrapUp
+            || showConflict || model.cardsOpen || model.study != nil || model.hardWords != nil
+            || model.editing != nil || model.dictionaryTerm != nil || model.footnote != nil
+            || model.glossTap != nil
+    }
+
+    /// iPadOS'ta durum çubuğunu gizlemek, sheet `.large` konumuna büyütülünce UIKit'te
+    /// `_updatePresentedViewControllerStatusBarAppearanceIfNeeded` sonsuz layout döngüsüne (0x8BADF00D) yol açar.
+    private var hideStatusBar: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && !chrome && !hasActiveSheet
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             settings.theme.color.ignoresSafeArea()
             WebViewHost(webView: model.webView)
                 .ignoresSafeArea(edges: readerContentIgnoredEdges)
+            if splitRefOpen {
+                splitRefOverlay
+            }
             if chrome {
                 bottomBar
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if settings.hideProgress || focus.phase == .focus {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(settings.theme.textColor.opacity(0.06))
+                        Rectangle()
+                            .fill(settings.theme.textColor.opacity(0.26))
+                            .frame(width: g.size.width * max(0, min(1, model.book.progress)))
+                    }
+                }
+                .frame(height: 2.5)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
             }
         }
         .toolbar(chrome ? .visible : .hidden, for: .navigationBar)
-        .statusBarHidden(!chrome)
-        .persistentSystemOverlays(chrome ? .automatic : .hidden)
+        .statusBarHidden(hideStatusBar)
+        .persistentSystemOverlays(hideStatusBar ? .hidden : .automatic)
         .animation(.easeInOut(duration: 0.2), value: chrome)
         .readerChrome()
         .keepScreenAwake(speech: model.speech)
         .background(SwipeBackGuard(disabled: settings.readingMode == .paged))
+        .overlay(alignment: .topTrailing) {
+            if focus.isRunning && !chrome {
+                Button { chrome = true } label: {
+                    Text(focus.clock)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(settings.theme.textColor.opacity(0.6))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(settings.theme.textColor.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+                .padding(.trailing, 12)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if model.pacerOpen, !model.hasSelection {
+                HStack(spacing: 4) {
+                    Button { model.togglePacerPlay() } label: {
+                        Image(systemName: model.pacerRunning ? "pause.fill" : "play.fill")
+                            .frame(width: 34, height: 34)
+                    }
+                    Button { model.adjustPacerWpm(-20) } label: {
+                        Image(systemName: "minus").frame(width: 30, height: 34)
+                    }
+                    Text("\(model.pacerWpm) WPM\(model.pacerFromTracker ? " · hızın" : "")")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 4)
+                    Button { model.adjustPacerWpm(20) } label: {
+                        Image(systemName: "plus").frame(width: 30, height: 34)
+                    }
+                    Button { model.closePacer() } label: {
+                        Image(systemName: "xmark").frame(width: 30, height: 34)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .padding(.bottom, chrome ? 70 : 28)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.pacerOpen)
         .overlay(alignment: .bottom) {
             if model.hasSelection {
                 SelectionBar(
@@ -92,7 +172,8 @@ struct EPUBReaderView: View {
                     note: { model.perform(.note) },
                     grammar: { model.perform(.grammar) },
                     card: { model.perform(.card) },
-                    known: settings.learnMode ? { model.perform(.known) } : nil)
+                    known: settings.learnMode ? { model.perform(.known) } : nil,
+                    trace: { model.perform(.trace) })
                 .padding(.bottom, chrome ? 70 : 28)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -201,9 +282,22 @@ struct EPUBReaderView: View {
                           })
                 .presentationDetents([.fraction(0.32)])
         }
+        .confirmationDialog(
+            "Kodu hangi dile dönüştürelim?",
+            isPresented: Binding(get: { model.pendingCodeConvert != nil }, set: { if !$0 { model.pendingCodeConvert = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let req = model.pendingCodeConvert {
+                ForEach(["Python / PyTorch", "Rust", "C++ (Modern C++20)", "Go", "TypeScript"], id: \.self) { lang in
+                    Button(lang) { model.convertCodeBlock(code: req.code, context: req.context, targetLang: lang) }
+                }
+            }
+            Button("Vazgeç", role: .cancel) { model.pendingCodeConvert = nil }
+        }
         .sheet(isPresented: $model.cardsOpen, onDismiss: { model.cardsFocus = nil }) {
             BookCardsView(bookID: model.book.id, chapter: model.chapterIndex,
-                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus)
+                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus,
+                          onJump: { ch, _ in if let ch { model.jumpToChapter(ch) } })
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $showConflict) {
@@ -220,17 +314,35 @@ struct EPUBReaderView: View {
         }
         .sheet(item: $model.study) { StudyView(model: $0).presentationDetents([.large]) }
         .sheet(isPresented: $showWrapUp) { BookWrapUpView(book: model.book).presentationDetents([.large]) }
+        .sheet(isPresented: $showJournal) {
+            let cw = model.book.chapterWords
+            let nextEst = (cw != nil && model.chapterIndex + 1 < cw!.count)
+                ? Duration.text(tracker.secondsToRead(words: Double(cw![model.chapterIndex + 1])))
+                : nil
+            ChapterJournalSheet(bookID: model.book.id, chapter: model.chapterIndex, chapterTitle: model.currentChapterTitle, nextEstimate: nextEst)
+                .presentationDetents([.medium, .large])
+        }
         .overlay(alignment: .bottom) {
             if model.atChapterEnd && !model.hasSelection {
-                Button { if model.isBookEnd { showWrapUp = true } else { model.prepareStudy() } } label: {
-                    Label(model.isBookEnd ? "Kitabı bitirdin: karneni gör" : "Bölümü pekiştir",
-                          systemImage: model.isBookEnd ? "party.popper.fill" : "graduationcap.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18).padding(.vertical, 11)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                HStack(spacing: 10) {
+                    Button { showJournal = true } label: {
+                        Label("Bölüm notu", systemImage: "square.and.pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).padding(.vertical, 11)
+                            .background(.regularMaterial, in: Capsule())
+                            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                    Button { if model.isBookEnd { showWrapUp = true } else { model.prepareStudy() } } label: {
+                        Label(model.isBookEnd ? "Kitabı bitirdin: karneni gör" : "Bölümü pekiştir",
+                              systemImage: model.isBookEnd ? "party.popper.fill" : "graduationcap.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18).padding(.vertical, 11)
+                            .background(.regularMaterial, in: Capsule())
+                            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .padding(.bottom, chrome ? 70 : 28)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -275,10 +387,22 @@ struct EPUBReaderView: View {
                 .accessibilityLabel("Kitapta ara")
         }
         ToolbarItem(placement: .topBarTrailing) {
+            FocusMenuButton(
+                bookID: model.book.id,
+                chapterIndex: model.chapterIndex,
+                chapterEstimate: model.book.chapterWords != nil ? Duration.text(tracker.secondsToRead(words: model.chapterWordsLeft)) : nil
+            )
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Button { showTOC = true } label: { Image(systemName: "list.bullet") }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button { model.toggleBookmark() } label: { Image(systemName: model.isBookmarkedHere ? "bookmark.fill" : "bookmark") }
+            Button {
+                #if !targetEnvironment(macCatalyst)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
+                model.toggleBookmark()
+            } label: { Image(systemName: model.isBookmarkedHere ? "bookmark.fill" : "bookmark") }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -293,6 +417,7 @@ struct EPUBReaderView: View {
                     Label(settings.learnMode ? "Dil öğrenme modunu kapat" : "Dil öğrenme modunu aç", systemImage: "graduationcap")
                 }
                 Button { model.openRsvp() } label: { Label("Hız okuma", systemImage: "bolt") }
+                Button { model.openPacer() } label: { Label(model.pacerOpen ? "Akıllı pacerı kapat" : "Akıllı pacer (otomatik akış)", systemImage: "play.circle") }
                 Button { model.glossVisible() } label: { Label("Zor kelimelere ipucu ekle", systemImage: "textformat.abc.dottedunderline") }
                 Button { model.toggleGlosses() } label: {
                     Label(model.glossesHidden ? "İpuçlarını göster" : "İpuçlarını gizle", systemImage: model.glossesHidden ? "eye" : "eye.slash")
@@ -321,6 +446,12 @@ struct EPUBReaderView: View {
                 Button { model.prepareHardWords() } label: { Label("Zor kelimeler", systemImage: "list.bullet.rectangle") }
                 Divider()
                 Button { model.cardsOpen = true } label: { Label("Kitap kartları", systemImage: "rectangle.stack.person.crop") }
+                Button {
+                    if !splitRefOpen { splitRefChapter = model.chapterIndex }
+                    splitRefOpen.toggle()
+                } label: {
+                    Label(splitRefOpen ? "Referans bölmesini kapat" : "Referans bölmesi (bölünmüş)", systemImage: "rectangle.split.2x1")
+                }
             } label: { Image(systemName: "sparkles") }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -337,8 +468,9 @@ struct EPUBReaderView: View {
                 .disabled(model.chapterIndex == 0)
             Spacer()
             Button { barMode = (barMode + 1) % 3; tracker.touch() } label: {
-                Text(barText)
-                    .font(.footnote.monospacedDigit())
+                Text(settings.hideProgress ? model.currentChapterTitle : barText)
+                    .font(settings.hideProgress ? .footnote : .footnote.monospacedDigit())
+                    .lineLimit(1)
                     .foregroundStyle(settings.theme.textColor.opacity(0.6))
                     .frame(minWidth: 220, minHeight: 44)
             }
@@ -377,6 +509,67 @@ struct EPUBReaderView: View {
         return t
     }
 
+    private var splitRefOverlay: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width >= 700
+            if wide {
+                HStack(spacing: 0) {
+                    Color.clear.allowsHitTesting(false)
+                    Divider()
+                    splitRefPane.frame(width: min(460, geo.size.width * 0.45))
+                }
+            } else {
+                VStack(spacing: 0) {
+                    Color.clear.allowsHitTesting(false)
+                    Divider()
+                    splitRefPane.frame(height: geo.size.height * 0.46)
+                }
+            }
+        }
+    }
+
+    private var splitRefPane: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(0..<model.package.spine.count, id: \.self) { i in
+                        Button(model.chapterTitle(i)) { splitRefChapter = i }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Referans · \(model.chapterTitle(splitRefChapter))")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .foregroundStyle(settings.theme.textColor)
+                }
+                Spacer()
+                Button { if splitRefChapter > 0 { splitRefChapter -= 1 } } label: { Image(systemName: "chevron.left") }
+                    .disabled(splitRefChapter <= 0)
+                Button { if splitRefChapter < model.package.spine.count - 1 { splitRefChapter += 1 } } label: { Image(systemName: "chevron.right") }
+                    .disabled(splitRefChapter >= model.package.spine.count - 1)
+                Button { splitRefOpen = false } label: { Image(systemName: "xmark") }
+            }
+            .foregroundStyle(settings.theme.textColor)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(settings.theme.textColor.opacity(0.08))
+            Divider()
+            ScrollView {
+                Text(splitRefText.isEmpty ? "Yükleniyor…" : splitRefText)
+                    .font(.callout)
+                    .foregroundStyle(settings.theme.textColor)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+            .background(settings.theme.color)
+        }
+        .task(id: splitRefChapter) {
+            splitRefText = await model.chapterPlainText(splitRefChapter)
+        }
+    }
+
     private var tocSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -389,16 +582,45 @@ struct EPUBReaderView: View {
                 .padding(12)
 
                 if tocTab == 0 {
+                    let cw = model.book.chapterWords
+                    let firstSpine: Set<UUID> = {
+                        var seen = Set<Int>()
+                        var ids = Set<UUID>()
+                        for e in model.package.toc {
+                            if seen.insert(e.spineIndex).inserted { ids.insert(e.id) }
+                        }
+                        return ids
+                    }()
                     List(model.package.toc) { entry in
+                        let showMeta = entry.fragment == nil || firstSpine.contains(entry.id)
+                        let words = (showMeta && cw != nil && entry.spineIndex >= 0 && entry.spineIndex < (cw?.count ?? 0)) ? cw![entry.spineIndex] : 0
+                        let dense = showMeta && (model.chapterDensity[entry.spineIndex] ?? 0) >= 4
                         Button {
                             model.openTOC(entry)
                             showTOC = false
                         } label: {
-                            Text(entry.title)
-                                .padding(.leading, CGFloat(entry.level) * 18)
-                                .foregroundStyle(entry.spineIndex == model.chapterIndex ? Color.accentColor : Color.primary)
+                            HStack(spacing: 6) {
+                                Text(entry.title)
+                                    .padding(.leading, CGFloat(entry.level) * 18)
+                                    .foregroundStyle(entry.spineIndex == model.chapterIndex ? Color.accentColor : Color.primary)
+                                Spacer(minLength: 4)
+                                if dense {
+                                    Text("⚡ Yoğun")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.16), in: Capsule())
+                                }
+                                if words > 0 {
+                                    Text("~\(Duration.text(tracker.secondsToRead(words: Double(words))))")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
+                    .onAppear { model.ensureChapterDensity() }
                 } else if tocTab == 1 {
                     BookHighlightsList(
                         bookID: model.book.id,

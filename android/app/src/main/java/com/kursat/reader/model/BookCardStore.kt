@@ -80,4 +80,93 @@ class BookCardStore : SyncedListStore<BookCard>(
         update(merged)
         return merged
     }
+
+    /** Bu kartın diğer kitaplardaki kartlar, vurgular ve okuma günlüğüyle eşleşmeleri. */
+    fun crossBookMatches(
+        card: BookCard,
+        books: List<Book>,
+        highlights: List<Highlight>,
+        journal: List<JournalEntry>
+    ): List<CrossBookMatch> {
+        val titles = books.associate { it.id.uppercase() to it.title }
+        val selfKey = card.bookID.uppercase()
+        val terms = (listOf(card.name) + card.aliases.orEmpty()).map { BookCard.norm(it) }.filter { it.isNotEmpty() }.toSet()
+        val longTerms = terms.filter { it.length >= 3 }
+        val out = ArrayList<CrossBookMatch>()
+
+        for (other in _items.value) {
+            if (other.bookID.equals(selfKey, ignoreCase = true)) continue
+            if (terms.any { other.matches(it) }) {
+                out.add(
+                    CrossBookMatch(
+                        bookTitle = titles[other.bookID.uppercase()] ?: "Diğer kitap",
+                        sourceKind = "Kart",
+                        snippet = other.summary.ifEmpty { other.name }
+                    )
+                )
+            }
+        }
+        if (longTerms.isNotEmpty()) {
+            fun containsTerm(raw: String): Boolean {
+                val n = " ${BookCard.norm(raw)} "
+                return longTerms.any { n.contains(" $it ") }
+            }
+            for (h in highlights) {
+                if (out.size >= 8) break
+                if (h.bookID.equals(selfKey, ignoreCase = true) || h.isInsight) continue
+                if (containsTerm(h.text) || containsTerm(h.note)) {
+                    out.add(
+                        CrossBookMatch(
+                            bookTitle = titles[h.bookID.uppercase()] ?: "Diğer kitap",
+                            sourceKind = "Vurgu",
+                            snippet = if (h.note.isNotEmpty()) "${h.text} — ${h.note}" else h.text
+                        )
+                    )
+                }
+            }
+            for (j in journal) {
+                if (out.size >= 10) break
+                if (j.bookID.equals(selfKey, ignoreCase = true) || j.note.isEmpty()) continue
+                if (containsTerm(j.note)) {
+                    out.add(
+                        CrossBookMatch(
+                            bookTitle = titles[j.bookID.uppercase()] ?: "Diğer kitap",
+                            sourceKind = "Günlük",
+                            snippet = "${j.chapterTitle}: ${j.note}"
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /** En az 2 farklı kitapta ortak geçen kavramlar (kitaplar arası bilgi ağı). */
+    fun sharedConcepts(books: List<Book>): List<SharedConcept> {
+        val titles = books.associate { it.id.uppercase() to it.title }
+        val groups = LinkedHashMap<String, MutableList<BookCard>>()
+        for (c in _items.value) {
+            val key = BookCard.norm(c.name)
+            if (key.isEmpty()) continue
+            groups.getOrPut(key) { ArrayList() }.add(c)
+        }
+        val out = ArrayList<SharedConcept>()
+        for (list in groups.values) {
+            val byBook = LinkedHashMap<String, BookCard>()
+            for (c in list) byBook.putIfAbsent(c.bookID.uppercase(), c)
+            if (byBook.size < 2) continue
+            val first = byBook.values.first()
+            out.add(
+                SharedConcept(
+                    name = first.name,
+                    kind = first.kind,
+                    mentions = byBook.map { (id, c) -> (titles[id] ?: "Kitap") to c.summary }
+                )
+            )
+        }
+        return out.sortedByDescending { it.mentions.size }
+    }
 }
+
+data class CrossBookMatch(val bookTitle: String, val sourceKind: String, val snippet: String)
+data class SharedConcept(val name: String, val kind: String, val mentions: List<Pair<String, String>>)

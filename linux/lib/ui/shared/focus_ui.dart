@@ -155,9 +155,12 @@ class _FocusSummaryDialogState extends State<FocusSummaryDialog> {
   }
 }
 
-/// Okuyucu çubuğundaki odak düğmesi: süre seçer; çalışırken kalan süreyi gösterir.
+/// Okuyucu çubuğundaki odak düğmesi: kitap ritimli hedef (bölüm/sayfa) veya süre seçer; çalışırken durumu gösterir.
 class FocusButton extends StatelessWidget {
-  const FocusButton({super.key});
+  final String? bookID;
+  final int? chapterIndex;
+  final String? chapterEstimate;
+  const FocusButton({super.key, this.bookID, this.chapterIndex, this.chapterEstimate});
 
   @override
   Widget build(BuildContext context) {
@@ -192,14 +195,20 @@ class FocusButton extends StatelessWidget {
         ),
       );
     }
-    return PopupMenuButton<int>(
+    return PopupMenuButton<String>(
       tooltip: 'Odak oturumu başlat',
       icon: const Icon(Icons.timer_outlined),
-      onSelected: (m) async {
-        var mins = m;
-        if (m == 0) {
+      onSelected: (v) async {
+        if (v == 'ch:1' && chapterIndex != null) {
+          focus.startChapterGoal(chapters: 1, currentChapter: chapterIndex!, breakMin: settings.breakMinutes, bookID: bookID);
+        } else if (v == 'ch:2' && chapterIndex != null) {
+          focus.startChapterGoal(chapters: 2, currentChapter: chapterIndex!, breakMin: settings.breakMinutes, bookID: bookID);
+        } else if (v.startsWith('pg:')) {
+          final p = int.tryParse(v.substring(3)) ?? 10;
+          focus.startPageGoal(pages: p, breakMin: settings.breakMinutes, bookID: bookID);
+        } else if (v == 'custom') {
           final c = TextEditingController(text: '${settings.focusMinutes}');
-          final v = await showDialog<int>(
+          final mins = await showDialog<int>(
             context: context,
             builder: (ctx) => AlertDialog(
               title: const Text('Odak süresi (dakika)'),
@@ -207,14 +216,23 @@ class FocusButton extends StatelessWidget {
               actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Vazgeç')), FilledButton(onPressed: () => Navigator.pop(ctx, int.tryParse(c.text)), child: const Text('Başlat'))],
             ),
           );
-          if (v == null || v < 1) return;
-          mins = v;
+          if (mins == null || mins < 1) return;
+          focus.start(minutes: mins, breakMin: settings.breakMinutes, bookID: bookID);
+        } else if (v.startsWith('min:')) {
+          final mins = int.tryParse(v.substring(4)) ?? settings.focusMinutes;
+          focus.start(minutes: mins, breakMin: settings.breakMinutes, bookID: bookID);
         }
-        focus.start(minutes: mins, breakMin: settings.breakMinutes);
       },
       itemBuilder: (_) => [
-        for (final m in {15, 25, 45, 60, settings.focusMinutes}.toList()..sort()) PopupMenuItem(value: m, child: Text('$m dk odak + ${settings.breakMinutes} dk mola')),
-        const PopupMenuItem(value: 0, child: Text('Özel süre…')),
+        if (chapterIndex != null) ...[
+          PopupMenuItem(value: 'ch:1', child: Text(chapterEstimate != null ? 'Bu bölümü bitir (~$chapterEstimate)' : 'Bu bölümü bitir')),
+          const PopupMenuItem(value: 'ch:2', child: Text('2 bölüm oku')),
+        ],
+        const PopupMenuItem(value: 'pg:10', child: Text('10 sayfa oku')),
+        const PopupMenuItem(value: 'pg:20', child: Text('20 sayfa oku')),
+        const PopupMenuDivider(),
+        for (final m in {15, 25, 45, 60, settings.focusMinutes}.toList()..sort()) PopupMenuItem(value: 'min:$m', child: Text('$m dk odak + ${settings.breakMinutes} dk mola')),
+        const PopupMenuItem(value: 'custom', child: Text('Özel süre…')),
       ],
     );
   }

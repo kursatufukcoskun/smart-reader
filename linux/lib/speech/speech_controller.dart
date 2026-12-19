@@ -282,8 +282,10 @@ class SpeechController extends ChangeNotifier {
     final engine = await _effectiveEngine();
     _prefetch(i, engine);
     final unit = _units[i];
+    final cleaned = cleanTechText(unit.text, enabled: _s.ttsTechFilter);
+    if (cleaned.isEmpty) return;
     try {
-      if (_needsTranslation(unit.text)) {
+      if (_needsTranslation(cleaned)) {
         busy = 'Çevriliyor…';
         notifyListeners();
       }
@@ -300,7 +302,8 @@ class SpeechController extends ChangeNotifier {
         return;
       }
       if (id != _run) return;
-      final translated = text != unit.text;
+      if (text.trim().isEmpty) return;
+      final translated = text != cleaned;
       caption = translated ? text : null;
       if (translated && _s.ttsShowInPage) source?.showTranslation(unit.id, text);
       notifyListeners();
@@ -328,15 +331,15 @@ class SpeechController extends ChangeNotifier {
         _geminiFailed = true;
         notice = 'Gemini sesi alınamadı, sistem sesine geçildi: ${e is LLMException ? e.message : e}';
         notifyListeners();
-        String text = unit.text;
+        String text = cleaned;
         try {
           text = await _textJob(i);
         } catch (_) {}
-        await _speakSystem(id, text);
+        if (text.trim().isNotEmpty) await _speakSystem(id, text);
       } else {
         notice = '${e is LLMException ? e.message : e}';
         notifyListeners();
-        await _speakSystem(id, unit.text);
+        await _speakSystem(id, cleaned);
       }
     }
   }
@@ -365,9 +368,43 @@ class SpeechController extends ChangeNotifier {
     return d != null && d != _s.ttsLanguage;
   }
 
-  Future<String> _textJob(int i) => _textJobs.putIfAbsent(i, () => _resolveText(_units[i].text));
+  static final _reUrl = RegExp(r'(?:https?://|www\.)\S+', caseSensitive: false);
+  static final _reNumCite = RegExp(r'\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\]');
+  static final _reAuthorCite = RegExp(
+    r'\((?:[A-Z][A-Za-z\-]+(?:\s+(?:et\s+al\.|and\s+[A-Z][A-Za-z\-]+|&\s+[A-Z][A-Za-z\-]+))?,\s*\d{4}[a-z]?(?:;\s*)?)+\)',
+  );
+  static final _reCodeLead = RegExp(r'^(?:#include|def |fn |func |struct |class |template\s*<|import |public |private |return |for\s*\(|while\s*\()', multiLine: true);
+
+  /// Teknik filtre: sesli okumada kod bloklarını atlar; URL ve akademik atıfları temizler.
+  static String cleanTechText(String raw, {required bool enabled}) {
+    if (!enabled) return raw;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    // Kod bloğu tespiti: yüksek sembol yoğunluğu veya çok satırlı kod kalıbı
+    var sym = 0;
+    for (var i = 0; i < trimmed.length; i++) {
+      final c = trimmed.codeUnitAt(i);
+      if (c == 123 || c == 125 || c == 59 || c == 61 || c == 60 || c == 62 || c == 91 || c == 93 || c == 95) sym++;
+    }
+    final lines = trimmed.split('\n').length;
+    if ((sym / trimmed.length >= 0.13 && sym >= 5) ||
+        (lines >= 2 && _reCodeLead.hasMatch(trimmed) && (trimmed.contains('{') || trimmed.contains(';') || trimmed.contains('(')))) {
+      return '';
+    }
+    var out = trimmed
+        .replaceAll(_reUrl, ' ')
+        .replaceAll(_reNumCite, '')
+        .replaceAll(_reAuthorCite, '')
+        .replaceAll(RegExp(r'\s+([,.;:!?])'), r'$1')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    return out;
+  }
+
+  Future<String> _textJob(int i) => _textJobs.putIfAbsent(i, () => _resolveText(cleanTechText(_units[i].text, enabled: _s.ttsTechFilter)));
 
   Future<String> _resolveText(String text) async {
+    if (text.isEmpty) return '';
     final target = _s.ttsLanguage;
     final d = _sourceLang ?? LanguageDetect.detect(text);
     if (d == null || d == target) return text;

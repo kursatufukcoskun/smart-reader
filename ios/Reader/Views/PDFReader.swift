@@ -486,6 +486,17 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
         return (raw, String(paragraph.prefix(3500)))
     }
 
+    func analyzeVision(mode: String, custom: String, pngBase64: String) {
+        let smart = settings.config(.smart)
+        ai.start(AIRequest(
+            title: mode == "formula" ? "Formül çözümü" : "Diyagram analizi",
+            system: Prompts.technicalSystem,
+            user: Prompts.visionAnalyze(mode: mode, bookTitle: book.title, custom: custom),
+            config: smart,
+            maxTokens: 2048,
+            imageBase64: pngBase64))
+    }
+
     func perform(_ action: SelectionAction, context: (text: String, paragraph: String)? = nil) {
         if context == nil, action == .highlight || action == .note {
             createHighlight(openNote: action == .note)
@@ -506,6 +517,14 @@ final class PDFReaderModel: NSObject, ObservableObject, UIGestureRecognizerDeleg
                 user: Prompts.critique(passage: sel.text, paragraph: sel.paragraph, bookTitle: book.title),
                 config: settings.config(.smart),
                 cacheKey: ResponseCache.key("critique", settings.config(.smart).cacheID, sel.text, sel.paragraph)))
+        case .trace:
+            ai.start(AIRequest(
+                title: "Örnekle izle",
+                system: Prompts.technicalSystem,
+                user: Prompts.trace(passage: sel.text, paragraph: sel.paragraph, bookTitle: book.title),
+                config: settings.config(.smart),
+                maxTokens: 2048,
+                cacheKey: ResponseCache.key("trace2", settings.config(.smart).cacheID, sel.text, sel.paragraph)))
         case .dictionary:
             if let term = QuickDictionary.term(from: sel.text), QuickDictionary.hasDefinition(term) {
                 dictionaryTerm = DictionaryTerm(term: term)
@@ -1165,7 +1184,24 @@ struct PDFReaderView: View {
     @EnvironmentObject var bookmarkStore: BookmarkStore
     @State private var showETA = false
     @State private var chrome = false
+    @State private var cropMode = false
+    @State private var capturedVision: CapturedVisionImage?
+    @State private var pinnedImage: UIImage?
+    @State private var columnMode = false
+    @State private var splitRefOpen = false
     @EnvironmentObject var tracker: ReadingTracker
+
+    private var hasActiveSheet: Bool {
+        model.ai.isPresented || capturedVision != nil || showWrapUp || showConflict
+            || showSearch || showChat || showHighlights || model.cardsOpen
+            || model.study != nil || model.hardWords != nil || model.editing != nil
+            || model.dictionaryTerm != nil
+    }
+
+    /// iPadOS'ta durum çubuğu gizliyken sheet `.large` konumuna geçince UIKit sonsuz layout döngüsüne girer.
+    private var hideStatusBar: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && !chrome && !hasActiveSheet
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -1177,10 +1213,56 @@ struct PDFReaderView: View {
                 bottomBar
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if cropMode {
+                VisionCropOverlay(
+                    pdfView: model.pdfView,
+                    onCancel: { cropMode = false },
+                    onCaptured: { cap in
+                        cropMode = false
+                        capturedVision = cap
+                    }
+                )
+            }
+            if columnMode {
+                PDFAcademicColumnOverlay(model: model, onClose: { columnMode = false })
+            }
+            if splitRefOpen {
+                GeometryReader { geo in
+                    let wide = geo.size.width >= 700
+                    if wide {
+                        HStack(spacing: 0) {
+                            Color.clear.allowsHitTesting(false)
+                            Divider()
+                            PDFSplitReferencePane(model: model, refPage: model.pageIndex, onClose: { splitRefOpen = false })
+                                .frame(width: min(460, geo.size.width * 0.45))
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            Color.clear.allowsHitTesting(false)
+                            Divider()
+                            PDFSplitReferencePane(model: model, refPage: model.pageIndex, onClose: { splitRefOpen = false })
+                                .frame(height: geo.size.height * 0.46)
+                        }
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let img = pinnedImage {
+                PinnedImageCard(image: img, onDismiss: { pinnedImage = nil })
+            }
+        }
+        .sheet(item: $capturedVision) { cap in
+            VisionActionSheet(
+                captured: cap,
+                onPin: { pinnedImage = cap.image },
+                onAnalyze: { mode, custom in model.analyzeVision(mode: mode, custom: custom, pngBase64: cap.pngBase64) }
+            )
+            .presentationDetents([.medium, .large])
         }
         .toolbar(chrome ? .visible : .hidden, for: .navigationBar)
-        .statusBarHidden(!chrome)
-        .persistentSystemOverlays(chrome ? .automatic : .hidden)
+        .statusBarHidden(hideStatusBar)
+        .persistentSystemOverlays(hideStatusBar ? .hidden : .automatic)
         .animation(.easeInOut(duration: 0.2), value: chrome)
         .readerChrome()
         .keepScreenAwake(speech: model.speech)
@@ -1198,7 +1280,8 @@ struct PDFReaderView: View {
                     note: { model.perform(.note) },
                     grammar: { model.perform(.grammar) },
                     card: { model.perform(.card) },
-                    known: settings.learnMode ? { model.perform(.known) } : nil)
+                    known: settings.learnMode ? { model.perform(.known) } : nil,
+                    trace: { model.perform(.trace) })
                 .padding(.bottom, 70)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -1309,6 +1392,13 @@ struct PDFReaderView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button { chrome = false; cropMode = true } label: { Label("Şekil / formül kırp (Vision)", systemImage: "viewfinder") }
+                    Button { chrome = false; columnMode.toggle() } label: {
+                        Label(columnMode ? "Akademik 2 sütun modunu kapat" : "Akademik 2 sütun modu (arXiv)", systemImage: "rectangle.split.2x2")
+                    }
+                    Button { splitRefOpen.toggle() } label: {
+                        Label(splitRefOpen ? "Referans bölmesini kapat" : "Referans bölmesi (bölünmüş)", systemImage: "rectangle.split.2x1")
+                    }
                     Button("Şimdiye kadar ne oldu?") { model.askBook(Prompts.recap) }
                     Button("Karakter ve kavram rehberi") { model.askBook(Prompts.cast) }
                     Button("Karakter ve ilişki haritası") { model.showRelationMap() }
@@ -1365,7 +1455,8 @@ struct PDFReaderView: View {
         }
         .sheet(isPresented: $model.cardsOpen, onDismiss: { model.cardsFocus = nil }) {
             BookCardsView(bookID: model.book.id, page: model.pageIndex,
-                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus)
+                          onUpdate: { await model.updateBookCards() }, focusID: model.cardsFocus,
+                          onJump: { _, pg in if let pg { model.jump(to: pg) } })
                 .presentationDetents([.large])
         }
         .onAppear {
@@ -1472,8 +1563,20 @@ struct PDFThemeModifier: ViewModifier {
         switch theme {
         case .light:
             content
+        case .cream:
+            content.overlay(Color(hex: "#FBF8F1").blendMode(.multiply).allowsHitTesting(false))
         case .sepia:
             content.overlay(Color(hex: "#F4ECD8").blendMode(.multiply).allowsHitTesting(false))
+        case .slate:
+            content
+                .colorInvert()
+                .hueRotation(.degrees(180))
+                .overlay(Color(hex: "#25282E").blendMode(.lighten).allowsHitTesting(false))
+        case .forest:
+            content
+                .colorInvert()
+                .hueRotation(.degrees(180))
+                .overlay(Color(hex: "#1A2420").blendMode(.lighten).allowsHitTesting(false))
         case .dark:
             content
                 .colorInvert()

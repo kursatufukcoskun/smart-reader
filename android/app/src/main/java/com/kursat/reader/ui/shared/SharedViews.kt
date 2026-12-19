@@ -72,11 +72,21 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.kursat.reader.model.ColumnMode
 import com.kursat.reader.model.ReaderFont
 import com.kursat.reader.model.ReaderSettings
 import com.kursat.reader.model.ReaderTheme
 import com.kursat.reader.model.ReadingMode
+import com.kursat.reader.model.ReadingProfile
 import com.kursat.reader.model.TranslationLayout
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -93,9 +103,10 @@ fun SelectionBar(
     onNote: () -> Unit,
     onGrammar: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda); verilmezse düğme gösterilmez. */
+    /** Kitap kartı oluştur / "biliyorum" (dil öğrenme modunda) / "örnekle izle"; verilmezse düğme gösterilmez. */
     onCard: (() -> Unit)? = null,
-    onKnown: (() -> Unit)? = null
+    onKnown: (() -> Unit)? = null,
+    onTrace: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier,
@@ -143,6 +154,10 @@ fun SelectionBar(
             Text("·", color = MaterialTheme.colorScheme.outline)
             IconButton(onClick = onGrammar) {
                 Icon(Icons.Default.Spellcheck, contentDescription = "Cümleyi çöz")
+            }
+            if (onTrace != null) {
+                Text("·", color = MaterialTheme.colorScheme.outline)
+                TextButton(onClick = onTrace) { Text("İzle", fontWeight = FontWeight.Medium) }
             }
             if (onCard != null) {
                 Text("·", color = MaterialTheme.colorScheme.outline)
@@ -193,8 +208,44 @@ fun ThemePanel(
     modifier: Modifier = Modifier
 ) {
     val state by settings.state.collectAsState()
+    val customProfiles by settings.customProfiles.collectAsState()
+    val allProfiles = remember(customProfiles) { ReadingProfile.defaults + customProfiles }
     var fontMenuExpanded by remember { mutableStateOf(false) }
+    var showSaveProfile by remember { mutableStateOf(false) }
+    var newProfileName by remember { mutableStateOf("") }
+    val haptic = LocalHapticFeedback.current
     val scrollModifier = if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
+
+    if (showSaveProfile) {
+        AlertDialog(
+            onDismissRequest = { showSaveProfile = false },
+            title = { Text("Profil olarak kaydet") },
+            text = {
+                OutlinedTextField(
+                    value = newProfileName,
+                    onValueChange = { newProfileName = it },
+                    placeholder = { Text("Örn. Akşam roman") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newProfileName.isNotBlank()) {
+                            settings.saveCurrentAsProfile(newProfileName)
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        newProfileName = ""
+                        showSaveProfile = false
+                    }
+                ) { Text("Kaydet") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveProfile = false; newProfileName = "" }) { Text("Vazgeç") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -203,6 +254,46 @@ fun ThemePanel(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Okuma profilleri
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Okuma profilleri", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                allProfiles.forEach { p ->
+                    FilterChip(
+                        selected = state.activeProfile == p.id,
+                        onClick = {
+                            settings.applyProfile(p)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        },
+                        label = { Text(p.name) },
+                        trailingIcon = if (!p.builtIn) {
+                            {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Sil",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { settings.deleteProfile(p.id) }
+                                )
+                            }
+                        } else null
+                    )
+                }
+                FilterChip(
+                    selected = false,
+                    onClick = { showSaveProfile = true },
+                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Kaydet…") }
+                )
+            }
+        }
+
         // Sistem görünümüyle eşle
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -224,14 +315,19 @@ fun ThemePanel(
 
         // Temalar
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             ReaderTheme.entries.forEach { t ->
                 val selected = state.theme == t
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { settings.chooseTheme(t) }
+                    modifier = Modifier.clickable {
+                        settings.chooseTheme(t)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -277,6 +373,45 @@ fun ThemePanel(
             )
         }
 
+        // Kağıt dokusu, sakin ilerleme, sol kenar parlaklık jesti
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (showsTextControls) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Kağıt dokusu", style = MaterialTheme.typography.bodyMedium)
+                        Text("Hafif mat kağıt greni ekler", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = state.paperTexture, onCheckedChange = { v -> settings.update { it.copy(paperTexture = v) } })
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("İlerlemeyi gizle (sakin mod)", style = MaterialTheme.typography.bodyMedium)
+                    Text("Yüzde ve süre yerine ince çizgi göster", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = state.hideProgress, onCheckedChange = { v -> settings.update { it.copy(hideProgress = v) } })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Sol kenardan parlaklık ayarı", style = MaterialTheme.typography.bodyMedium)
+                    Text("Sol kenarda yukarı/aşağı sürükle", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = state.edgeBrightness, onCheckedChange = { v -> settings.update { it.copy(edgeBrightness = v) } })
+            }
+        }
+
         HorizontalDivider()
 
         // Çeviri düzeni
@@ -316,6 +451,17 @@ fun ThemePanel(
                 ) {
                     Text("Satır odaklayıcı (şerit dışını karart)", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = state.readingRuler, onCheckedChange = { v -> settings.update { it.copy(readingRuler = v) } })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Paragraf odaklama", style = MaterialTheme.typography.bodyMedium)
+                        Text("Okunan paragraf dışını soldurur", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = state.paragraphFocus, onCheckedChange = { v -> settings.update { it.copy(paragraphFocus = v) } })
                 }
                 Text("Kelime ipucu yoğunluğu", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -521,6 +667,101 @@ fun ThemePanel(
                     valueRange = 2f..22f
                 )
             }
+
+            // Yazı kalınlığı
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Yazı kalınlığı", style = MaterialTheme.typography.labelMedium)
+                    Text("${state.fontWeight}", style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = state.fontWeight.toFloat(),
+                    onValueChange = { v ->
+                        val stepped = (v / 50f).roundToInt() * 50
+                        settings.update { it.copy(fontWeight = stepped.coerceIn(300, 700)) }
+                    },
+                    valueRange = 300f..700f
+                )
+            }
+
+            // Maksimum satır genişliği (kaydırma modunda)
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Satır genişliği (kaydırma)", style = MaterialTheme.typography.labelMedium)
+                    Text(if (state.maxWidthCh == 0) "Tam ekran" else "${state.maxWidthCh} karakter", style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = state.maxWidthCh.toFloat(),
+                    onValueChange = { v ->
+                        val c = if (v < 40f) 0 else v.roundToInt()
+                        settings.update { it.copy(maxWidthCh = c) }
+                    },
+                    valueRange = 0f..85f
+                )
+            }
+
+            // Paragraf aralığı
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Paragraf aralığı", style = MaterialTheme.typography.labelMedium)
+                    Text(String.format("%.1f em", state.paragraphSpacing), style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = state.paragraphSpacing.toFloat(),
+                    onValueChange = { v ->
+                        val stepped = (v * 10f).roundToInt() / 10.0
+                        settings.update { it.copy(paragraphSpacing = stepped) }
+                    },
+                    valueRange = 0f..2.0f
+                )
+            }
+
+            // İlk satır girintisi
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("İlk satır girintisi", style = MaterialTheme.typography.labelMedium)
+                    Text(if (state.paragraphIndent < 0.01) "Kapalı" else String.format("%.2f em", state.paragraphIndent), style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = state.paragraphIndent.toFloat(),
+                    onValueChange = { v ->
+                        val stepped = (v * 4f).roundToInt() / 4.0
+                        settings.update { it.copy(paragraphIndent = stepped) }
+                    },
+                    valueRange = 0f..2.5f
+                )
+            }
+
+            // Harf aralığı
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Harf aralığı", style = MaterialTheme.typography.labelMedium)
+                    Text(if (kotlin.math.abs(state.letterSpacing) < 0.001) "Normal" else String.format("%.2f em", state.letterSpacing), style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = state.letterSpacing.toFloat(),
+                    onValueChange = { v ->
+                        val stepped = (v * 100f).roundToInt() / 100.0
+                        settings.update { it.copy(letterSpacing = stepped) }
+                    },
+                    valueRange = -0.02f..0.12f
+                )
+            }
         }
         if (showsTextControls) {
             val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.kursat.reader.ReaderApplication
@@ -557,6 +798,25 @@ fun ReaderChromeBox(
     } else Modifier
 
     // Kamera çentiği ve sistem çubuklarının altında kalmasın; boşluk tema renginde boyanır.
+    val ctx = LocalContext.current
+    val activity = remember(ctx) {
+        var c = ctx
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) break
+            c = c.baseContext
+        }
+        c as? android.app.Activity
+    }
+    var brightnessHud by remember { mutableStateOf<Float?>(null) }
+    var draggingBrightness by remember { mutableStateOf(false) }
+
+    LaunchedEffect(brightnessHud, draggingBrightness) {
+        if (brightnessHud != null && !draggingBrightness) {
+            delay(900)
+            brightnessHud = null
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -565,6 +825,36 @@ fun ReaderChromeBox(
             .then(grayscaleModifier)
     ) {
         content()
+        if (state.edgeBrightness && activity != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(26.dp)
+                    .fillMaxSize()
+                    .pointerInput(activity) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                draggingBrightness = true
+                                val w = activity.window
+                                val cur = w.attributes.screenBrightness
+                                brightnessHud = if (cur >= 0f) cur else 0.5f
+                            },
+                            onDragEnd = { draggingBrightness = false },
+                            onDragCancel = { draggingBrightness = false },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                val w = activity.window
+                                val lp = w.attributes
+                                val base = if (brightnessHud != null) brightnessHud!! else if (lp.screenBrightness >= 0f) lp.screenBrightness else 0.5f
+                                val next = (base - dragAmount / (size.height.coerceAtLeast(300) * 0.75f)).coerceIn(0.02f, 1.0f)
+                                lp.screenBrightness = next
+                                w.attributes = lp
+                                brightnessHud = next
+                            }
+                        )
+                    }
+            )
+        }
         if (warmth > 0.001) {
             Box(
                 modifier = Modifier
@@ -574,6 +864,29 @@ fun ReaderChromeBox(
                             .copy(alpha = (0.08 + warmth * 0.30).toFloat())
                     )
             )
+        }
+        AnimatedVisibility(
+            visible = brightnessHud != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 34.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                tonalElevation = 6.dp,
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("${((brightnessHud ?: 0.5f) * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }

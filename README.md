@@ -15,8 +15,10 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 
 **Okuma**
 - EPUB (WebView tabanlı) ve PDF okuyucu
-- 5 tema: Açık, Sepya, Koyu, Siyah, E-ink
-- Yazı tipi (Bookerly / Literata ve sistem fontları), punto, satır aralığı, kenar boşluğu, sıcak ışık filtresi
+- 8 tema: Açık, Krem, Sepya, E-ink, Kurşun, Orman, Koyu, Siyah + opsiyonel kağıt dokusu
+- Yazı tipi (Bookerly / Literata ve sistem fontları), punto, yazı kalınlığı, satır aralığı, satır genişliği (`ch`), kenar boşluğu, paragraf aralığı, ilk satır girintisi, harf aralığı, sıcak ışık filtresi
+- Tek dokunuşluk **okuma profilleri** (Roman/Keyif, Çalışma/Dil, Gece Yatmadan, E-ink/Odak + kendi profilini kaydetme)
+- Sol kenardan dikey sürükleyerek parlaklık ayarı (iOS & Android), sakin ilerleme çubuğu ("İlerlemeyi gizle") ve hafif haptik geri bildirim
 - Tek/çift kolon; sonsuz kaydırma veya sayfa sayfa mod
 - İçindekiler, yer imleri, vurgular paneli
 
@@ -49,7 +51,10 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - **Aradan sonra hatırlatma:** kitaba 3+ gün sonra dönünce "Kaldığın yeri 3 cümleyle hatırlat" önerisi (spoiler'sız)
 - **Yıllık kitap hedefi:** İstatistiklerde "Bu yıl X / Y kitap" ve bitirilen kitaplar listesi
 - **Kelime ipuçları:** ekrandaki paragraflarda zor kelimelerin üstüne küçük `<ruby>` karşılığı (yoğunluk: az/orta/çok); çeviriyi okumayı bölmeden yapar, gizlenebilir/silinebilir (EPUB)
-- **Biyonik okuma** ve **satır odaklayıcı** (okunan şerit dışını karartır, tutamaçla taşınır): ayarlardan açılıp kapatılır (EPUB)
+- **Biyonik okuma**, **satır odaklayıcı**, **paragraf odaklama** (okunan paragraf dışını soldurur) ve **akıllı pacer** (okuma hızına uyarlanan otomatik akış): ayarlardan / okuyucudan açılır (EPUB)
+- **Kitap ritimli odak oturumu:** "Bu bölümü bitir", "2 bölüm oku", "10/20 sayfa oku" veya dakika bazlı Pomodoro (iOS/Mac, Android, Linux)
+- **Bölüm sonu nefes anı & okuma günlüğü:** bölüm sonunda duygu etiketi + kısa izlenim (`journal.json` ile Google Drive senkronlu); Kitap Karnesi'nde ve kapanış özetinde görünür
+- **"Vaktim var" seçicisi:** kitaplıkta ~10 / ~20 / ~45 dk seçerek sıradaki bölüm süresi vaktine uyan kitapları öne çıkarma
 - **Kitap karnesi:** kitabı bitirince (ya da kitaplıkta uzun basınca) okuma süresi, gün/oturum, vurgu-not-kelime-kart sayıları ve vurgularından yapay zekâ kapanış özeti
 - **Günün vurgusu:** kitaplıkta her gün eski bir vurgu; kitapta aç ya da **alıntı kartı** (kitap adı, yazar, okuma temasıyla görsel) olarak paylaş
 - **PDF kenar kırpma:** sayfa kenarlarındaki boş beyaz boşluğu belgeden örnekleyip tek ayarla kırpar
@@ -69,6 +74,18 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - **Hız okuma (RSVP):** kelimeler tek tek odak harfi etrafında, ayarlanabilir WPM; noktalamada bekler, bölüm/sayfa sonunda devam eder, konumu kaydeder
 - **Zengin alıntı kartları:** çoklu şablon, yazı tipi/arka plan seçenekleri ve kitap/yazar bilgisiyle paylaşılabilir görsel
 - **Dil öğrenme modu:** CEFR seviyesine göre zor kelime ipuçları (otomatik), "biliyorum" ile bilinen kelimeleri eleme (`known-words.json` ile senkron), ipucuna dokunup deftere ekleme
+- **Teknik kitap araçları (AI / OS / donanım):**
+  - **Kod bloğu koruması, analizi ve dil dönüştürücü (EPUB):** `<pre><code>` blokları monospace font ve kutuyla korunur; tek dokunuşla **Kopyala**, **İzle** (adım adım trace + karmaşıklık/donanım maliyeti), **Dönüştür** (sözde kodu / C'yi çalıştırılabilir Python/PyTorch, Rust, C++20, Go veya TypeScript'e çevir) ve **📌 Sabitle**
+  - **Şekil / tablo / kod sabitleme (Pin-to-Screen):** EPUB görsel büyütmeden, tablolardan, kod bloklarından veya PDF kırpmadan sürüklenebilir, katlanabilir sabit referans kartı
+  - **PDF Vision kırpma:** PDF'te diyagram, devre şeması veya LaTeX formülünü dikdörtgenle kırpıp doğrudan Claude/Gemini Vision'a sorma (**Diyagramı anlat**, **Formülü örnekle çöz**, **Özel soru**) ya da ekrana sabitleme
+  - **arXiv / 2 sütunlu akademik PDF modu:** 2 sütunlu makalelerde `Sol Üst → Sol Alt → Sağ Üst → Sağ Alt` (~%10 örtüşmeli) akıllı sütun adımlama
+  - **Aynı kitapta bölünmüş referans bölmesi (EPUB & PDF):** ana metni okurken aynı kitabın eklerini, tablo/kaynakça veya başka bir bölümünü/sayfasını bağımsız yan/alt bölmede açık tutma
+  - **Örnekle izle (Trace):** seçili algoritma/mekanizma için küçük somut verilerle adım adım yürütme kısayolu
+  - **Feynman modu:** Bölüm Pekiştirme içinde kendi cümlelerinle açıklama, teknik doğruluk değerlendirmesi ve eksikleri tek dokunuşla FSRS tekrar kartına ekleme
+  - **Teknik kavram kartları ve kitaplar arası bilgi ağı:** kısaltmalar, algoritmalar ve ön koşul bağlantıları + **"İlk tanıma git"** + diğer kitaplardaki ilgili kart/vurgu/günlük eşleşmeleri ve birden fazla kitapta ortak geçen kavramların **Kitaplar arası bilgi ağı**
+  - **İçindekiler süre & teknik yoğunluk haritası (EPUB):** her bölümün yanında okuma hızına göre tahmini süre (`~X dk`) ve kod/tablo/şekil/formül yoğunluğu yüksek bölümlerde `⚡ Yoğun` etiketi
+  - **Sesli okuma teknik filtresi:** sesli okumada kod bloklarını, URL'leri ve `[12]` / `(Vaswani et al., 2017)` akademik atıflarını otomatik atlama
+  - **Obsidian / Logseq zengin Markdown dışa aktarma:** Kitap Karnesi'nden YAML frontmatter, okuma istatistikleri, `[[Kavram]]` wiki-linkli kavram kartları ve bölüm bazlı okuma günlüğü + vurguları `.md` olarak dışa aktarma
 - **Kitap kartları:** karakter/yer/kavram/kurum kartları yapay zekâyla çıkarılır; spoiler korumalı (yalnızca okuduğun yere kadar), düzenlenebilir ve senkronlanır (`bookcards.json`)
 - Çeviri düzeni: altında, yan yana veya **yerine** (orijinal gizlenir, ikona dokununca orijinal görünür; EPUB)
 - Kelime defteri: Leitner (0–5 kutu) aralıklı tekrar, Anki uyumlu `.txt` dışa aktarma

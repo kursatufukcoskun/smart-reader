@@ -11,6 +11,7 @@ import '../core/language_detect.dart';
 import '../model/enums.dart';
 import '../model/book.dart';
 import '../model/book_cards.dart';
+import '../model/journal.dart';
 import '../model/bookmark.dart';
 import '../model/focus.dart';
 import '../model/highlight.dart';
@@ -46,12 +47,13 @@ class AppState {
   final FocusController focus;
   final KnownWordStore knownWords;
   final BookCardStore bookCards;
+  final JournalStore journal;
   final HighlightReviewStore hlReviews;
   String deviceLabel;
   final RecommendationStore recs;
 
   AppState._(this.dir, this.secrets, this.settings, this.library, this.highlights, this.bookmarks, this.vocab, this.tracker, this.auth,
-      this.sync, this.llm, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.hlReviews, this.recs, this.deviceLabel);
+      this.sync, this.llm, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.journal, this.hlReviews, this.recs, this.deviceLabel);
 
   Future<void> setDeviceLabel(String v) async {
     deviceLabel = v.trim().isEmpty ? 'Linux' : v.trim();
@@ -81,7 +83,8 @@ class AppState {
     final tracker = ReadingTracker(dir, device);
     final knownWords = KnownWordStore(dir);
     final bookCards = BookCardStore(dir);
-    await Future.wait([settings.load(), library.load(), highlights.load(), bookmarks.load(), vocab.load(), tracker.load(), knownWords.load(), bookCards.load()]);
+    final journal = JournalStore(dir);
+    await Future.wait([settings.load(), library.load(), highlights.load(), bookmarks.load(), vocab.load(), tracker.load(), knownWords.load(), bookCards.load(), journal.load()]);
     final auth = GoogleAuth(secrets);
     final sync = SyncManager(
       auth: auth,
@@ -90,6 +93,7 @@ class AppState {
       vocab: vocab,
       knownWords: knownWords,
       bookCards: bookCards,
+      journal: journal,
       bookmarks: bookmarks,
       tracker: tracker,
       settings: settings,
@@ -97,7 +101,7 @@ class AppState {
       deviceLabel: label.isEmpty ? 'Linux' : label,
     );
     final app = AppState._(dir, secrets, settings, library, highlights, bookmarks, vocab, tracker, auth, sync, LLMClient(secrets),
-        ResponseCache(dir), device, GeminiTts(secrets, dir), FocusController(dir, tracker, highlights), knownWords, bookCards, HighlightReviewStore(dir), RecommendationStore(dir), label.isEmpty ? 'Linux' : label);
+        ResponseCache(dir), device, GeminiTts(secrets, dir), FocusController(dir, tracker, highlights), knownWords, bookCards, journal, HighlightReviewStore(dir), RecommendationStore(dir), label.isEmpty ? 'Linux' : label);
     await Future.wait([app.focus.load(), app.hlReviews.load(), app.recs.load()]);
     vocab.onMastered = (e) {
       final sample = '${e.paragraph} ${e.word}';
