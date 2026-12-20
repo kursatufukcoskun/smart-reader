@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../core/json_file.dart';
 import '../model/enums.dart';
 import '../model/secrets.dart';
+import 'ai_usage.dart';
 
 class LLMException implements Exception {
   final String message;
@@ -61,7 +62,8 @@ Stream<Map<String, dynamic>> _sse(http.StreamedResponse resp) async* {
 /// İptal edilebilir akış: dönen akış iptal edilince HTTP isteği de kapatılır.
 class LLMClient {
   final Secrets secrets;
-  LLMClient(this.secrets);
+  final AiUsageStore? usage;
+  LLMClient(this.secrets, {this.usage});
 
   String _key(LLMProvider p) {
     final k = secrets.get(p == LLMProvider.claude ? Secrets.claudeKey : Secrets.geminiKey);
@@ -199,6 +201,7 @@ class LLMClient {
 
   Stream<String> _claudeStream(String model, String system, List<Map<String, dynamic>> messages, int maxTokens) async* {
     final client = http.Client();
+    var inTok = 0, outTok = 0, cacheTok = 0;
     try {
       final req = http.Request('POST', Uri.parse('https://api.anthropic.com/v1/messages'))
         ..headers.addAll(_claudeHeaders())
@@ -207,6 +210,17 @@ class LLMClient {
       if (resp.statusCode != 200) throw LLMException.http(resp.statusCode, apiMessage(await resp.stream.bytesToString()));
       await for (final obj in _sse(resp)) {
         switch (obj['type']) {
+          case 'message_start':
+            final u = obj['message']?['usage'];
+            if (u is Map) {
+              inTok = (u['input_tokens'] as num?)?.toInt() ?? inTok;
+              cacheTok = (u['cache_read_input_tokens'] as num?)?.toInt() ?? cacheTok;
+            }
+          case 'message_delta':
+            final u = obj['usage'];
+            if (u is Map) {
+              outTok = (u['output_tokens'] as num?)?.toInt() ?? outTok;
+            }
           case 'content_block_delta':
             final t = obj['delta']?['text'];
             if (t is String && t.isNotEmpty) yield t;
@@ -215,12 +229,14 @@ class LLMClient {
         }
       }
     } finally {
+      usage?.record(provider: 'claude', model: model, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheTok);
       client.close();
     }
   }
 
   Stream<String> _geminiStream(String model, String system, List<Map<String, dynamic>> contents, int maxTokens) async* {
     final client = http.Client();
+    var inTok = 0, outTok = 0, cacheTok = 0;
     try {
       final req = http.Request('POST', _geminiUri(model, true))
         ..headers.addAll({'x-goog-api-key': _key(LLMProvider.gemini), 'content-type': 'application/json'})
@@ -228,10 +244,17 @@ class LLMClient {
       final resp = await client.send(req);
       if (resp.statusCode != 200) throw LLMException.http(resp.statusCode, apiMessage(await resp.stream.bytesToString()));
       await for (final obj in _sse(resp)) {
+        final u = obj['usageMetadata'];
+        if (u is Map) {
+          inTok = (u['promptTokenCount'] as num?)?.toInt() ?? inTok;
+          outTok = (u['candidatesTokenCount'] as num?)?.toInt() ?? outTok;
+          cacheTok = (u['cachedContentTokenCount'] as num?)?.toInt() ?? cacheTok;
+        }
         final chunk = _geminiText(obj);
         if (chunk.isNotEmpty) yield chunk;
       }
     } finally {
+      usage?.record(provider: 'gemini', model: model, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheTok);
       client.close();
     }
   }
@@ -242,7 +265,18 @@ class LLMClient {
           headers: _claudeHeaders(), body: jsonEncode(_claudeBody(c.model, system, _claudeUser(user), maxTokens, false)));
       final body = utf8.decode(r.bodyBytes);
       if (r.statusCode != 200) throw LLMException.http(r.statusCode, apiMessage(body));
-      final content = (jsonDecode(body) as Map)['content'] as List?;
+      final obj = jsonDecode(body) as Map;
+      final u = obj['usage'];
+      if (u is Map) {
+        usage?.record(
+          provider: 'claude',
+          model: c.model,
+          inputTokens: (u['input_tokens'] as num?)?.toInt() ?? 0,
+          outputTokens: (u['output_tokens'] as num?)?.toInt() ?? 0,
+          cacheReadTokens: (u['cache_read_input_tokens'] as num?)?.toInt() ?? 0,
+        );
+      }
+      final content = obj['content'] as List?;
       if (content == null) throw LLMException.badResponse();
       return content.map((e) => (e is Map ? e['text'] : null) as String? ?? '').join();
     }
@@ -251,7 +285,18 @@ class LLMClient {
         body: jsonEncode(_geminiBody(system, _geminiUser(user), maxTokens)));
     final body = utf8.decode(r.bodyBytes);
     if (r.statusCode != 200) throw LLMException.http(r.statusCode, apiMessage(body));
-    return _geminiText(jsonDecode(body) as Map<String, dynamic>);
+    final obj = jsonDecode(body) as Map<String, dynamic>;
+    final u = obj['usageMetadata'];
+    if (u is Map) {
+      usage?.record(
+        provider: 'gemini',
+        model: c.model,
+        inputTokens: (u['promptTokenCount'] as num?)?.toInt() ?? 0,
+        outputTokens: (u['candidatesTokenCount'] as num?)?.toInt() ?? 0,
+        cacheReadTokens: (u['cachedContentTokenCount'] as num?)?.toInt() ?? 0,
+      );
+    }
+    return _geminiText(obj);
   }
 
   /// Sağlayıcının model listesini API'den çeker.

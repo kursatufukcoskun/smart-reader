@@ -56,6 +56,7 @@ struct StatsView: View {
                 }
 
                 YearlyGoalCard()
+                AiUsageCard()
                 cards
                 chartSection
                 ReadingHeatmapCard(bookID: bookFilter)
@@ -287,7 +288,6 @@ struct YearlyGoalCard: View {
     }
 }
 
-
 /// Son 52 haftanın her günü, okunan dakikaya göre açıktan koyuya renkli bir kare (GitHub tarzı yıllık takvim).
 struct ReadingHeatmapCard: View {
     @EnvironmentObject var tracker: ReadingTracker
@@ -385,5 +385,77 @@ struct ReadingHeatmapCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private struct AiUsageCard: View {
+    @ObservedObject private var usage = AiUsageStore.shared
+    @State private var confirmReset = false
+
+    var body: some View {
+        let _ = usage.revision
+        let today = usage.todaySummary
+        let month = usage.monthSummary
+        let total = usage.totalSummary
+        let breakdown = usage.modelBreakdownThisMonth
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("AI Kullanımı ve Tahmini Maliyet", systemImage: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if total.requests > 0 {
+                    Button("Sıfırla") { confirmReset = true }
+                        .font(.footnote)
+                }
+            }
+
+            HStack(spacing: 12) {
+                statCol("Bugün", today)
+                statCol("Bu ay", month)
+                statCol("Toplam", total)
+            }
+
+            if !breakdown.isEmpty {
+                Divider()
+                VStack(spacing: 4) {
+                    ForEach(breakdown) { item in
+                        HStack {
+                            Text(item.key)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(AiUsageStore.formatTokens(item.summary.inputTokens))↑ \(AiUsageStore.formatTokens(item.summary.outputTokens))↓ · \(AiUsageStore.formatUsd(item.summary.costUsd))")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+            } else {
+                Text("Henüz LLM çağrısı kaydedilmedi.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
+        .confirmationDialog("AI istatistiklerini sıfırla", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Sıfırla", role: .destructive) { usage.reset() }
+            Button("Vazgeç", role: .cancel) {}
+        } message: {
+            Text("Kaydedilmiş token ve maliyet verileri silinecek.")
+        }
+    }
+
+    private func statCol(_ label: String, _ s: AiUsageSummary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(AiUsageStore.formatUsd(s.costUsd)).font(.headline.weight(.bold))
+            Text("\(AiUsageStore.formatTokens(s.totalTokens)) tok · \(s.requests) istek")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -298,6 +298,8 @@ class EPUBReaderModel(
     val ai = AIAssistant()
     /** Hız okuma, dil öğrenme, kitap kartları ve konum çakışması yardımcıları. */
     val extras: ReaderExtras by lazy { ReaderExtras(this, context.applicationContext as com.kursat.reader.ReaderApplication) }
+    /** Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, ara soru, iyi bırakma yeri. */
+    val engagement: ReaderEngagement by lazy { ReaderEngagement(this, context.applicationContext as com.kursat.reader.ReaderApplication) }
     val chat = ChatModel(settings = settings, bookTitle = initialBook.title)
     val speech = com.kursat.reader.speech.SpeechController(context, settings)
     private var loadWaiter: kotlinx.coroutines.CompletableDeferred<Unit>? = null
@@ -351,6 +353,8 @@ class EPUBReaderModel(
     private var pendingFragment: String? = null
     private var pendingHighlightID: String? = null
     private var restored: Boolean = false
+    /** Bölüm yüklendi ve konum geri yüklendi mi (kaydırma olayları artık okuma sayılır). */
+    val isRestored: Boolean get() = restored
     private var scrollFraction: Double = initialBook.scrollFraction
     private var lastAppliedCss: String? = null
     private var lastAppliedModeJS: String? = null
@@ -410,7 +414,7 @@ class EPUBReaderModel(
                 val mjs = modeJS
                 lastAppliedCss = css
                 lastAppliedModeJS = mjs
-                val source = "$BASE_SCRIPT\n${ReaderExtras.EXTRA_JS}\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
+                val source = "$BASE_SCRIPT\n${ReaderExtras.EXTRA_JS}\n${ReaderEngagement.ENGAGE_JS}\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
                 webView.evaluateJavascript(source) {
                     applyHighlightsToPage()
                     val frag = pendingFragment
@@ -433,6 +437,7 @@ class EPUBReaderModel(
                         webView.evaluateJavascript("window.__llmFindShow(${jsString(q)}, $n, ${jsString(before)})", null)
                     }
                     restored = true
+                    engagement.onChapterShown(restoreFraction)
                     loadWaiter?.complete(Unit)
                     loadWaiter = null
                 }
@@ -489,10 +494,12 @@ class EPUBReaderModel(
 
     fun start() {
         tracker.begin(bookID = _book.value.id, position = _book.value.wordPosition)
+        engagement.start()
     }
 
     fun stop() {
         tracker.end()
+        engagement.stop()
         speech.release()
     }
 
@@ -637,6 +644,7 @@ class EPUBReaderModel(
         library.update(b)
         if (b.chapterWords != null) {
             if (restored) tracker.moved(b.wordPosition) else tracker.jumped(b.wordPosition)
+            engagement.onPosition(b.wordPosition, jumped = !restored)
         }
         if (restored) {
             val app = context.applicationContext as? com.kursat.reader.ReaderApplication
@@ -1676,6 +1684,10 @@ class EPUBReaderModel(
         _toast.value = msg
     }
 
+    fun showAlert(msg: String) {
+        _alertMessage.value = msg
+    }
+
     fun dismissAlert() {
         _alertMessage.value = null
     }
@@ -2243,7 +2255,9 @@ class EPUBReaderModel(
                 if (/noteref|doc-noteref/.test(type)) return true;
                 var t = (a.textContent || '').trim();
                 if (/^[\[\(]?\s*[\d*†‡§#]{1,4}\s*[\]\)]?$/.test(t)) return true;
-                return !!a.closest('sup') && t.length <= 6;
+                if (!!a.closest('sup') && t.length <= 6) return true;
+                return /\b(section|sec|figure|fig|table|equation|eq|chapter|ch|appendix|listing|bölüm|şekil|tablo|denklem)\b\.?\s*\d/i.test(t) ||
+                  (href.charAt(0) === '#' && t.length > 0 && t.length <= 40);
               }
               document.addEventListener('click', function (e) {
                 var a = e.target && e.target.closest && e.target.closest('a[href]');
@@ -2491,6 +2505,37 @@ class EPUBReaderModel(
                 pinDock = d;
               };
 
+              // ---- Hafif çevrimdışı syntax highlighter ----
+              var LLM_KW = /^(?:def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|is|None|True|False|try|except|finally|with|lambda|yield|pass|break|continue|raise|assert|global|nonlocal|async|await|function|const|let|var|new|this|super|extends|implements|interface|type|enum|export|default|switch|case|do|throw|catch|typeof|instanceof|void|null|undefined|true|false|final|static|abstract|override|late|required|fn|pub|mod|use|struct|impl|trait|match|mut|ref|unsafe|where|loop|move|self|Self|int|float|double|bool|char|string|String|auto|package|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|GROUP|ORDER|BY|AS|ON)$/;
+              var LLM_TOK_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Z][A-Za-z0-9_]{1,}\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+              function escHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+              function highlightCodeEl(pre) {
+                var target = pre.querySelector('code') || pre;
+                if (target.children.length > 0) return;
+                var txt = target.textContent || '';
+                if (txt.length < 16 || txt.length > 20000) return;
+                var out = '', last = 0, m;
+                LLM_TOK_RE.lastIndex = 0;
+                while ((m = LLM_TOK_RE.exec(txt)) !== null) {
+                  if (m.index > last) out += escHtml(txt.slice(last, m.index));
+                  var tok = m[0], cls = '';
+                  var c0 = tok.charAt(0);
+                  if (c0 === '#' || tok.slice(0, 2) === '//' || tok.slice(0, 2) === '/*') cls = 'llm-tok-cmt';
+                  else if (c0 === '"' || c0 === "'") cls = 'llm-tok-str';
+                  else if (c0 >= '0' && c0 <= '9') cls = 'llm-tok-num';
+                  else if (LLM_KW.test(tok)) cls = 'llm-tok-kw';
+                  else if (c0 >= 'A' && c0 <= 'Z') cls = 'llm-tok-cls';
+                  else {
+                    var nextCh = txt.slice(LLM_TOK_RE.lastIndex).match(/^\s*\(/);
+                    if (nextCh) cls = 'llm-tok-fn';
+                  }
+                  out += cls ? '<span class="' + cls + '">' + escHtml(tok) + '</span>' : escHtml(tok);
+                  last = LLM_TOK_RE.lastIndex;
+                }
+                if (last < txt.length) out += escHtml(txt.slice(last));
+                target.innerHTML = out;
+              }
+
               // ---- Teknik kitap yardımcıları: <pre> kod araç çubuğu ve <table> sabitleme ----
               window.__llmDecorateTech = function () {
                 if (!document.body) return;
@@ -2499,6 +2544,7 @@ class EPUBReaderModel(
                   var raw = (pre.innerText || pre.textContent || '').trim();
                   if (raw.length < 16) return;
                   pre.setAttribute('data-llm-tech', '1');
+                  highlightCodeEl(pre);
                   var bar = document.createElement('div');
                   bar.className = 'llm-code-bar';
                   function mk(label, fn) {

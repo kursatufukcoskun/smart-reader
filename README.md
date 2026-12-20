@@ -54,6 +54,11 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - **Biyonik okuma**, **satır odaklayıcı**, **paragraf odaklama** (okunan paragraf dışını soldurur) ve **akıllı pacer** (okuma hızına uyarlanan otomatik akış): ayarlardan / okuyucudan açılır (EPUB)
 - **Kitap ritimli odak oturumu:** "Bu bölümü bitir", "2 bölüm oku", "10/20 sayfa oku" veya dakika bazlı Pomodoro (iOS/Mac, Android, Linux)
 - **Bölüm sonu nefes anı & okuma günlüğü:** bölüm sonunda duygu etiketi + kısa izlenim (`journal.json` ile Google Drive senkronlu); Kitap Karnesi'nde ve kapanış özetinde görünür
+- **Sıkılmadan okuma** (EPUB; Ayarlar → Sıkılmadan okuma'dan tek tek kapatılabilir):
+  - **Zorlanma önerisi:** okuma hızı ve konum hareketlerinden göz gezdirme (alışılmış hızın 2,5 katı), sık geri dönme (3 dk'da 3+ kez) ya da etkinken çok yavaş ilerleme fark edilince küçük bir bant: *Sadeleştir* (ekrandaki paragrafları sade anlatır), *Özetle*, *Dinle*. En fazla 8 dk'da bir, oturumda en çok 3 kez
+  - **Bölüm başında yönlendirici sorular:** yeni bir bölüme başlarken "aklında tutman için 3 soru" önerisi; dokununca spoiler içermeyen sorular hazırlanır (dokunmadan yapay zekâ çağrılmaz)
+  - **Okurken ara soru:** ~3 / 6 / 12 sayfada bir, az önce okunan kısımdan tek bir hatırlama sorusu; cevabı göster, istersen tek dokunuşla FSRS tekrar kartı yap
+  - **İyi bırakma yeri:** süreli odak oturumunun son 2 dakikasında sonraki sahne arası (`***`, `⁂`, `<hr>`, başlık) ya da bölüm sonu ne kadar uzakta söylenir: süre içindeyse "orada bırak", biraz ötedeyse "N dk uzat", çok uzaksa "yer imi bırak"
 - **"Vaktim var" seçicisi:** kitaplıkta ~10 / ~20 / ~45 dk seçerek sıradaki bölüm süresi vaktine uyan kitapları öne çıkarma
 - **Kitap karnesi:** kitabı bitirince (ya da kitaplıkta uzun basınca) okuma süresi, gün/oturum, vurgu-not-kelime-kart sayıları ve vurgularından yapay zekâ kapanış özeti
 - **Günün vurgusu:** kitaplıkta her gün eski bir vurgu; kitapta aç ya da **alıntı kartı** (kitap adı, yazar, okuma temasıyla görsel) olarak paylaş

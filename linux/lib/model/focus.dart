@@ -85,6 +85,9 @@ class FocusController extends ChangeNotifier {
   int _startChapter = 0, _chaptersDone = 0;
   String? _book;
 
+  /// Her yeni oturumda artar (arayüz "bu oturum için gösterildi" takibi için).
+  int runId = 0;
+
   File get _file => File(p.join(dir.path, 'focus-sessions.json'));
 
   Future<void> load() async {
@@ -134,6 +137,7 @@ class FocusController extends ChangeNotifier {
     _hlAtStart = highlights.items.length;
     _book = bookID ?? tracker.currentBook;
     _chaptersDone = 0;
+    runId++;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     notifyListeners();
   }
@@ -225,6 +229,14 @@ class FocusController extends ChangeNotifier {
   }
 
   void skipBreak() => _completeBreak();
+
+  /// Süreli odak oturumunu uzatır (iyi bir bırakma yerine varmak için).
+  void extend(int minutes) {
+    if (phase != FocusPhase.focus || goalKind != FocusGoalKind.timed || minutes <= 0) return;
+    focusMinutes += minutes;
+    remaining += Duration(minutes: minutes);
+    notifyListeners();
+  }
 
   String get _goalLabel => switch (goalKind) {
         FocusGoalKind.timed => '$focusMinutes dk',

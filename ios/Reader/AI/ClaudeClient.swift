@@ -111,6 +111,10 @@ enum ClaudeClient {
     static func stream(model: String, system: String, messages: [[String: Any]], maxTokens: Int) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                var inTok = 0, outTok = 0, cacheTok = 0
+                defer {
+                    AiUsageStore.shared.record(provider: "claude", model: model, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheTok)
+                }
                 do {
                     let req = try makeRequest(model: model, system: system, messages: messages, maxTokens: maxTokens, stream: true)
                     let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -126,9 +130,17 @@ enum ClaudeClient {
                         guard let data = payload.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                               let type = obj["type"] as? String else { continue }
-                        if type == "content_block_delta",
-                           let delta = obj["delta"] as? [String: Any],
-                           let text = delta["text"] as? String {
+                        if type == "message_start",
+                           let msg = obj["message"] as? [String: Any],
+                           let u = msg["usage"] as? [String: Any] {
+                            inTok = (u["input_tokens"] as? Int) ?? inTok
+                            cacheTok = (u["cache_read_input_tokens"] as? Int) ?? cacheTok
+                        } else if type == "message_delta",
+                                  let u = obj["usage"] as? [String: Any] {
+                            outTok = (u["output_tokens"] as? Int) ?? outTok
+                        } else if type == "content_block_delta",
+                                  let delta = obj["delta"] as? [String: Any],
+                                  let text = delta["text"] as? String {
                             continuation.yield(text)
                         } else if type == "error" {
                             let msg = (obj["error"] as? [String: Any])?["message"] as? String ?? "bilinmeyen hata"
@@ -154,6 +166,15 @@ enum ClaudeClient {
         }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = obj["content"] as? [[String: Any]] else { throw ClaudeError.badResponse }
+        if let u = obj["usage"] as? [String: Any] {
+            AiUsageStore.shared.record(
+                provider: "claude",
+                model: model,
+                inputTokens: (u["input_tokens"] as? Int) ?? 0,
+                outputTokens: (u["output_tokens"] as? Int) ?? 0,
+                cacheReadTokens: (u["cache_read_input_tokens"] as? Int) ?? 0
+            )
+        }
         return content.compactMap { $0["text"] as? String }.joined()
     }
 }

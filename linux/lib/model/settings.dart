@@ -44,6 +44,10 @@ class ReaderSettingsState {
   final bool ttsTechFilter;
   final int focusMinutes, breakMinutes;
   final int rsvpWpm;
+  /// Okurken sıkılmayı önleyen yardımlar.
+  final bool struggleHints, preChapterQuestions, stopHints;
+  /// Ara soru sıklığı (okunan kelime); 0 = kapalı.
+  final int checkpointWords;
   final bool learnMode, learnAuto;
   final String learnLevel;
 
@@ -97,6 +101,10 @@ class ReaderSettingsState {
     this.focusMinutes = 25,
     this.breakMinutes = 5,
     this.rsvpWpm = 300,
+    this.struggleHints = true,
+    this.preChapterQuestions = true,
+    this.stopHints = true,
+    this.checkpointWords = 1500,
     this.learnMode = false,
     this.learnAuto = false,
     this.learnLevel = 'B1',
@@ -155,6 +163,10 @@ class ReaderSettingsState {
     int? focusMinutes,
     int? breakMinutes,
     int? rsvpWpm,
+    bool? struggleHints,
+    bool? preChapterQuestions,
+    bool? stopHints,
+    int? checkpointWords,
     bool? learnMode,
     bool? learnAuto,
     String? learnLevel,
@@ -209,6 +221,10 @@ class ReaderSettingsState {
         focusMinutes: focusMinutes ?? this.focusMinutes,
         breakMinutes: breakMinutes ?? this.breakMinutes,
         rsvpWpm: rsvpWpm ?? this.rsvpWpm,
+        struggleHints: struggleHints ?? this.struggleHints,
+        preChapterQuestions: preChapterQuestions ?? this.preChapterQuestions,
+        stopHints: stopHints ?? this.stopHints,
+        checkpointWords: checkpointWords ?? this.checkpointWords,
         learnMode: learnMode ?? this.learnMode,
         learnAuto: learnAuto ?? this.learnAuto,
         learnLevel: learnLevel ?? this.learnLevel,
@@ -272,6 +288,10 @@ class ReaderSettingsState {
         'focusMinutes': focusMinutes,
         'breakMinutes': breakMinutes,
         'rsvpWpm': rsvpWpm,
+        'struggleHints': struggleHints,
+        'preChapterQuestions': preChapterQuestions,
+        'stopHints': stopHints,
+        'checkpointWords': checkpointWords,
         'learnMode': learnMode,
         'learnAuto': learnAuto,
         'learnLevel': learnLevel,
@@ -333,6 +353,10 @@ class ReaderSettingsState {
       focusMinutes: (j['focusMinutes'] as num?)?.toInt() ?? d.focusMinutes,
       breakMinutes: (j['breakMinutes'] as num?)?.toInt() ?? d.breakMinutes,
       rsvpWpm: (j['rsvpWpm'] as num?)?.toInt() ?? d.rsvpWpm,
+      struggleHints: j['struggleHints'] as bool? ?? d.struggleHints,
+      preChapterQuestions: j['preChapterQuestions'] as bool? ?? d.preChapterQuestions,
+      stopHints: j['stopHints'] as bool? ?? d.stopHints,
+      checkpointWords: (j['checkpointWords'] as num?)?.toInt() ?? d.checkpointWords,
       learnMode: j['learnMode'] as bool? ?? false,
       learnAuto: j['learnAuto'] as bool? ?? false,
       learnLevel: j['learnLevel'] as String? ?? d.learnLevel,
@@ -399,6 +423,26 @@ pre {
   tab-size: 4; text-indent: 0 !important;
 }
 pre code { background-color: transparent !important; padding: 0 !important; font-size: 0.84em !important; white-space: inherit !important; }
+${t.isEink ? '''
+.llm-tok-kw { font-weight: 700 !important; }
+.llm-tok-cmt { font-style: italic !important; opacity: 0.72; }''' : t.isDark ? '''
+.llm-tok-kw { color: #cba6f7 !important; font-weight: 600; }
+.llm-tok-str { color: #a6e3a1 !important; }
+.llm-tok-num { color: #fab387 !important; }
+.llm-tok-cmt { color: #8c92a4 !important; font-style: italic; }
+.llm-tok-fn { color: #89b4fa !important; }
+.llm-tok-cls { color: #f9e2af !important; }''' : '''
+.llm-tok-kw { color: #7c3aed !important; font-weight: 600; }
+.llm-tok-str { color: #15803d !important; }
+.llm-tok-num { color: #c2410c !important; }
+.llm-tok-cmt { color: #64748b !important; font-style: italic; }
+.llm-tok-fn { color: #1d4ed8 !important; }
+.llm-tok-cls { color: #a16207 !important; }'''}
+math, math * {
+  font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', 'DejaVu Serif', serif !important;
+  line-height: 1.25 !important;
+}
+math[display="block"] { display: block !important; text-align: center !important; margin: 0.9em 0 !important; overflow-x: auto !important; }
 .llm-code-bar, .llm-tbl-pin {
   position: absolute; top: 5px; right: 6px; display: flex; gap: 4px; z-index: 5;
   font-family: system-ui, -apple-system, sans-serif !important; font-size: 11px !important; line-height: 1 !important;
@@ -708,7 +752,8 @@ class ReaderSettings extends ChangeNotifier {
       'BookerlyLCD_Bd.ttf',
       'BookerlyLCD_It.ttf',
       'BookerlyLCD_BdIt.ttf',
-      'Literata-Regular.ttf'
+      'Literata-Regular.ttf',
+      'Literata-Italic.ttf',
     ]) {
       final f = File(p.join(fontDir.path, name));
       if (await f.exists()) continue;
@@ -732,10 +777,15 @@ class ReaderSettings extends ChangeNotifier {
   }
 
   String get _literataCss {
-    final f = File(p.join(fontDir.path, 'Literata-Regular.ttf'));
-    return f.existsSync()
-        ? "@font-face { font-family: 'LiterataReader'; src: url('file://${f.path}'); font-weight: 200 900; font-style: normal; }"
+    final reg = File(p.join(fontDir.path, 'Literata-Regular.ttf'));
+    final ita = File(p.join(fontDir.path, 'Literata-Italic.ttf'));
+    final rCss = reg.existsSync()
+        ? "@font-face { font-family: 'LiterataReader'; src: url('file://${reg.path}'); font-weight: 200 900; font-style: normal; }\n"
         : '';
+    final iCss = ita.existsSync()
+        ? "@font-face { font-family: 'LiterataReader'; src: url('file://${ita.path}'); font-weight: 200 900; font-style: italic; }\n"
+        : '';
+    return rCss + iCss;
   }
 
   String get css => state.css(switch (state.font) {

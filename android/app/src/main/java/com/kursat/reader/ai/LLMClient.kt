@@ -196,33 +196,51 @@ object ClaudeClient {
         }
 
         try {
-            call.execute().use { resp ->
-                if (resp.code != 200) {
-                    val errBody = resp.body?.string().orEmpty()
-                    throw LLMException.Http(resp.code, apiMessage(errBody))
-                }
-                val source = resp.body?.source() ?: throw LLMException.BadResponse()
-                while (!source.exhausted()) {
-                    val line = source.readUtf8Line() ?: break
-                    if (!line.startsWith("data:")) continue
-                    val payload = line.substring(5).trim()
-                    if (payload.isEmpty() || payload == "[DONE]") continue
-                    val obj = try {
-                        JSONObject(payload)
-                    } catch (_: Exception) {
-                        continue
+            var inTok = 0
+            var outTok = 0
+            var cacheTok = 0
+            try {
+                call.execute().use { resp ->
+                    if (resp.code != 200) {
+                        val errBody = resp.body?.string().orEmpty()
+                        throw LLMException.Http(resp.code, apiMessage(errBody))
                     }
-                    when (obj.optString("type")) {
-                        "content_block_delta" -> {
-                            val text = obj.optJSONObject("delta")?.optString("text").orEmpty()
-                            if (text.isNotEmpty()) trySend(text)
+                    val source = resp.body?.source() ?: throw LLMException.BadResponse()
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.substring(5).trim()
+                        if (payload.isEmpty() || payload == "[DONE]") continue
+                        val obj = try {
+                            JSONObject(payload)
+                        } catch (_: Exception) {
+                            continue
                         }
-                        "error" -> {
-                            val msg = obj.optJSONObject("error")?.optString("message") ?: "bilinmeyen hata"
-                            throw LLMException.Http(0, msg)
+                        when (obj.optString("type")) {
+                            "message_start" -> {
+                                val u = obj.optJSONObject("message")?.optJSONObject("usage")
+                                if (u != null) {
+                                    inTok = u.optInt("input_tokens", inTok)
+                                    cacheTok = u.optInt("cache_read_input_tokens", cacheTok)
+                                }
+                            }
+                            "message_delta" -> {
+                                val u = obj.optJSONObject("usage")
+                                if (u != null) outTok = u.optInt("output_tokens", outTok)
+                            }
+                            "content_block_delta" -> {
+                                val text = obj.optJSONObject("delta")?.optString("text").orEmpty()
+                                if (text.isNotEmpty()) trySend(text)
+                            }
+                            "error" -> {
+                                val msg = obj.optJSONObject("error")?.optString("message") ?: "bilinmeyen hata"
+                                throw LLMException.Http(0, msg)
+                            }
                         }
                     }
                 }
+            } finally {
+                AiUsageStore.record("claude", model, inTok, outTok, cacheTok)
             }
             close()
         } catch (e: Exception) {
@@ -245,6 +263,15 @@ object ClaudeClient {
                     throw LLMException.Http(resp.code, apiMessage(bodyStr))
                 }
                 val obj = JSONObject(bodyStr)
+                obj.optJSONObject("usage")?.let { u ->
+                    AiUsageStore.record(
+                        "claude",
+                        model,
+                        u.optInt("input_tokens", 0),
+                        u.optInt("output_tokens", 0),
+                        u.optInt("cache_read_input_tokens", 0)
+                    )
+                }
                 val content = obj.optJSONArray("content") ?: throw LLMException.BadResponse()
                 val sb = StringBuilder()
                 for (i in 0 until content.length()) {
@@ -375,25 +402,37 @@ object GeminiClient {
         }
 
         try {
-            call.execute().use { resp ->
-                if (resp.code != 200) {
-                    val errBody = resp.body?.string().orEmpty()
-                    throw LLMException.Http(resp.code, ClaudeClient.apiMessage(errBody))
-                }
-                val source = resp.body?.source() ?: throw LLMException.BadResponse()
-                while (!source.exhausted()) {
-                    val line = source.readUtf8Line() ?: break
-                    if (!line.startsWith("data:")) continue
-                    val payload = line.substring(5).trim()
-                    if (payload.isEmpty()) continue
-                    val obj = try {
-                        JSONObject(payload)
-                    } catch (_: Exception) {
-                        continue
+            var inTok = 0
+            var outTok = 0
+            var cacheTok = 0
+            try {
+                call.execute().use { resp ->
+                    if (resp.code != 200) {
+                        val errBody = resp.body?.string().orEmpty()
+                        throw LLMException.Http(resp.code, ClaudeClient.apiMessage(errBody))
                     }
-                    val chunk = extractText(obj)
-                    if (chunk.isNotEmpty()) trySend(chunk)
+                    val source = resp.body?.source() ?: throw LLMException.BadResponse()
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.substring(5).trim()
+                        if (payload.isEmpty()) continue
+                        val obj = try {
+                            JSONObject(payload)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        obj.optJSONObject("usageMetadata")?.let { u ->
+                            inTok = u.optInt("promptTokenCount", inTok)
+                            outTok = u.optInt("candidatesTokenCount", outTok)
+                            cacheTok = u.optInt("cachedContentTokenCount", cacheTok)
+                        }
+                        val chunk = extractText(obj)
+                        if (chunk.isNotEmpty()) trySend(chunk)
+                    }
                 }
+            } finally {
+                AiUsageStore.record("gemini", model, inTok, outTok, cacheTok)
             }
             close()
         } catch (e: Exception) {
@@ -418,6 +457,15 @@ object GeminiClient {
                     throw LLMException.Http(resp.code, ClaudeClient.apiMessage(bodyStr))
                 }
                 val obj = JSONObject(bodyStr)
+                obj.optJSONObject("usageMetadata")?.let { u ->
+                    AiUsageStore.record(
+                        "gemini",
+                        model,
+                        u.optInt("promptTokenCount", 0),
+                        u.optInt("candidatesTokenCount", 0),
+                        u.optInt("cachedContentTokenCount", 0)
+                    )
+                }
                 extractText(obj)
             }
         }

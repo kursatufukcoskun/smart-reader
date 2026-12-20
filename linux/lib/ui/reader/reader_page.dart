@@ -7,6 +7,7 @@ import 'package:webview_cef/webview_cef.dart';
 
 import '../../ai/prompts.dart';
 import '../../app/app_state.dart';
+import '../../model/engagement.dart';
 import '../../model/enums.dart';
 import '../../model/reading_tracker.dart';
 import '../../model/settings.dart';
@@ -316,6 +317,8 @@ class _ReaderPageState extends State<ReaderPage> {
                 right: 0,
                 child: Center(child: Material(color: Colors.black87, borderRadius: BorderRadius.circular(20), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(model.toast!, style: const TextStyle(color: Colors.white))))),
               ),
+            if (model.checkpoint != null && !model.rsvpOpen && model.glossTap == null)
+              Positioned(right: 16, bottom: 70, child: _checkpointCard(model.checkpoint!)),
             if (model.glossTap != null) Positioned(left: 24, right: 24, bottom: 70, child: Center(child: _glossCard(model.glossTap!))),
             if (model.pendingCodeConvert != null)
               Positioned(
@@ -562,6 +565,25 @@ class _ReaderPageState extends State<ReaderPage> {
           ),
         );
     return [
+      if (model.stopHint != null)
+        bar(model.stopHintText, [
+          if (model.stopHint!.advice == StopAdvice.extend)
+            TextButton(onPressed: model.extendFocusToBreak, child: Text('${model.stopHint!.extendMinutes} dk uzat')),
+          if (model.stopHint!.advice == StopAdvice.far) TextButton(onPressed: model.stopHintBookmark, child: const Text('Yer imi bırak')),
+          IconButton(icon: const Icon(Icons.close, size: 18), onPressed: model.dismissStopHint),
+        ]),
+      if (model.struggle != null)
+        bar(model.struggleText, [
+          if (model.struggle != StruggleKind.skimming) TextButton(onPressed: model.simplifyVisible, child: const Text('Sadeleştir')),
+          TextButton(onPressed: model.struggleSummarize, child: const Text('Özetle geç')),
+          TextButton(onPressed: model.struggleListen, child: const Text('Sesliye geç')),
+          IconButton(icon: const Icon(Icons.close, size: 18), onPressed: model.dismissStruggle),
+        ]),
+      if (model.preChapterOffer != null)
+        bar('Bu bölüme başlarken: aklında tutman için 3 soru', [
+          TextButton(onPressed: model.showPreChapter, child: const Text('Göster')),
+          IconButton(icon: const Icon(Icons.close, size: 18), onPressed: model.dismissPreChapter),
+        ]),
       if (model.remoteOffer != null)
         bar('${model.remoteOffer!.device ?? 'Diğer cihazda'} kaldığın yer: ${model.remoteLabel}', [
           TextButton(onPressed: _showConflict, child: const Text('Karşılaştır')),
@@ -583,6 +605,47 @@ class _ReaderPageState extends State<ReaderPage> {
           IconButton(icon: const Icon(Icons.close, size: 18), onPressed: model.dismissResume),
         ]),
     ];
+  }
+
+  Widget _checkpointCard(CheckpointQuiz q) {
+    final tt = Theme.of(context).textTheme;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 380),
+      child: Material(
+        elevation: 8,
+        borderRadius: BorderRadius.circular(14),
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 6, 6),
+          child: q.loading
+              ? const Row(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  SizedBox(width: 10),
+                  Text('Az önce okuduğun için kısa bir soru…'),
+                  SizedBox(width: 8),
+                ])
+              : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    const Icon(Icons.psychology_outlined, size: 18),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text('Hatırlıyor musun?', style: tt.labelLarge)),
+                    IconButton(visualDensity: VisualDensity.compact, tooltip: 'Geç', icon: const Icon(Icons.close, size: 18), onPressed: model.dismissCheckpoint),
+                  ]),
+                  Padding(padding: const EdgeInsets.only(right: 8), child: Text(q.question ?? '', style: tt.bodyLarge)),
+                  if (q.revealed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, right: 8),
+                      child: Text(q.answer ?? '', style: tt.bodyMedium?.copyWith(fontStyle: FontStyle.italic)),
+                    ),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    if (!q.revealed) TextButton(onPressed: model.revealCheckpoint, child: const Text('Cevabı göster')),
+                    if (q.revealed) TextButton(onPressed: model.addCheckpointCard, child: const Text('Tekrar kartı yap')),
+                    if (q.revealed) TextButton(onPressed: model.dismissCheckpoint, child: const Text('Devam')),
+                  ]),
+                ]),
+        ),
+      ),
+    );
   }
 
   Widget _glossCard(GlossTap t) => ConstrainedBox(

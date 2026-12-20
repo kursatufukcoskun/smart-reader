@@ -823,6 +823,15 @@ fun EPUBReaderView(
                 }
             }
 
+            // Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri, ara soru
+            EngagementOverlays(
+                model = model,
+                topPadding = (if (chrome) 64.dp else 12.dp) + (if (penMode) 56.dp else 0.dp) + (if (remoteOffer != null) 66.dp else 0.dp) +
+                    (if (resumeDays != null) 66.dp else 0.dp) + (if (rangeAnchor != null) 66.dp else 0.dp),
+                bottomPadding = (if (chrome) 68.dp else 24.dp) + (if (model.atChapterEnd) 56.dp else 0.dp),
+                hidden = rsvpOpen
+            )
+
             // Bölüm sonu "Bölüm notu" ve "Bölümü pekiştir" önerisi
             AnimatedVisibility(
                 visible = model.atChapterEnd && !hasSelection,

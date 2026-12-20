@@ -11,6 +11,7 @@ struct EPUBLoader: View {
     @EnvironmentObject var knownWords: KnownWordStore
     @EnvironmentObject var bookCards: BookCardStore
     @EnvironmentObject var focus: FocusController
+    @EnvironmentObject var vocab: VocabStore
     @State private var model: EPUBReaderModel?
     @State private var error: String?
 
@@ -33,6 +34,7 @@ struct EPUBLoader: View {
                 m.knownWords = knownWords
                 m.bookCards = bookCards
                 m.focus = focus
+                m.vocab = vocab
                 if let h = highlights.pendingJump, h.bookID == book.id {
                     highlights.pendingJump = nil
                     m.jumpAfterOpen(h)
@@ -232,6 +234,16 @@ struct EPUBReaderView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.rangeAnchor != nil)
+        .overlay {
+            // Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri, ara soru
+            if !model.rsvpOpen {
+                EngagementOverlays(
+                    engagement: model.engagement,
+                    topPadding: (chrome ? 56 : 8) + (model.penMode ? 54 : 0) + (model.remoteOffer != nil ? 62 : 0)
+                        + (model.resumeDays != nil ? 62 : 0) + (model.rangeAnchor != nil ? 62 : 0),
+                    bottomPadding: (chrome ? 70 : 28) + (model.atChapterEnd ? 56 : 0))
+            }
+        }
         .animation(.easeOut(duration: 0.2), value: model.remoteOffer)
         .animation(.easeOut(duration: 0.2), value: model.penMode)
         .animation(.easeOut(duration: 0.2), value: model.penResult)

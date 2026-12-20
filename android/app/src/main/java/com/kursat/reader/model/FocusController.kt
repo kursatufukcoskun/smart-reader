@@ -46,7 +46,9 @@ data class FocusState(
     val chaptersDone: Int = 0,
     val pagesRead: Double = 0.0,
     val finished: FocusSession? = null,
-    val breakFinished: Boolean = false
+    val breakFinished: Boolean = false,
+    /** Her yeni oturumda artar (arayüz "bu oturum için gösterildi" takibi için). */
+    val runId: Int = 0
 ) {
     val isRunning: Boolean get() = phase != FocusPhase.idle
 
@@ -123,7 +125,8 @@ class FocusController(
             remainingSec = if (kind == FocusGoalKind.timed) focusMin * 60 else 0,
             elapsedSec = 0,
             chaptersDone = 0,
-            pagesRead = 0.0
+            pagesRead = 0.0,
+            runId = _state.value.runId + 1
         )
         timerJob = scope.launch {
             while (isActive) {
@@ -204,6 +207,13 @@ class FocusController(
     }
 
     fun skipBreak() = completeBreak()
+
+    /** Süreli odak oturumunu uzatır (iyi bir bırakma yerine varmak için). */
+    fun extend(minutes: Int) {
+        val cur = _state.value
+        if (cur.phase != FocusPhase.focus || cur.goalKind != FocusGoalKind.timed || minutes <= 0) return
+        _state.value = cur.copy(focusMinutes = cur.focusMinutes + minutes, remainingSec = cur.remainingSec + minutes * 60)
+    }
 
     fun ackFinished() {
         _state.value = _state.value.copy(finished = null)

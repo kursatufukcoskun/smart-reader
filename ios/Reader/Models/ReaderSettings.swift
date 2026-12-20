@@ -401,6 +401,12 @@ final class ReaderSettings: ObservableObject {
 
     /// Hız okuma (RSVP) hızı, kelime/dk
     @Published var rsvpWpm: Int { didSet { d.set(rsvpWpm, forKey: "rsvpWpm") } }
+    /// Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri.
+    @Published var struggleHints: Bool { didSet { d.set(struggleHints, forKey: "struggleHints") } }
+    @Published var preChapterQuestions: Bool { didSet { d.set(preChapterQuestions, forKey: "preChapterQuestions") } }
+    @Published var stopHints: Bool { didSet { d.set(stopHints, forKey: "stopHints") } }
+    /// Ara soru sıklığı (okunan kelime); 0 = kapalı.
+    @Published var checkpointWords: Int { didSet { d.set(checkpointWords, forKey: "checkpointWords") } }
     /// Dil öğrenme modu: ipuçları ve zor kelimeler seviyeye (CEFR) göre seçilir; bilinen kelimeler elenir.
     @Published var learnMode: Bool { didSet { d.set(learnMode, forKey: "learnMode") } }
     @Published var learnAuto: Bool { didSet { d.set(learnAuto, forKey: "learnAuto") } }
@@ -449,6 +455,10 @@ final class ReaderSettings: ObservableObject {
         ttsShowInPage = d.bool(forKey: "ttsShowInPage")
         ttsTechFilter = d.bool(forKey: "ttsTechFilter")
         rsvpWpm = d.object(forKey: "rsvpWpm") as? Int ?? 300
+        struggleHints = d.object(forKey: "struggleHints") as? Bool ?? true
+        preChapterQuestions = d.object(forKey: "preChapterQuestions") as? Bool ?? true
+        stopHints = d.object(forKey: "stopHints") as? Bool ?? true
+        checkpointWords = d.object(forKey: "checkpointWords") as? Int ?? 1500
         learnMode = d.bool(forKey: "learnMode")
         learnAuto = d.bool(forKey: "learnAuto")
         learnLevel = d.string(forKey: "learnLevel") ?? "B1"
@@ -544,6 +554,29 @@ final class ReaderSettings: ObservableObject {
           tab-size: 4; text-indent: 0 !important;
         }
         pre code { background-color: transparent !important; padding: 0 !important; font-size: 0.84em !important; white-space: inherit !important; }
+        \(t.isEink ? """
+        .llm-tok-kw { font-weight: 700 !important; }
+        .llm-tok-cmt { font-style: italic !important; opacity: 0.72; }
+        """ : t.isDark ? """
+        .llm-tok-kw { color: #cba6f7 !important; font-weight: 600; }
+        .llm-tok-str { color: #a6e3a1 !important; }
+        .llm-tok-num { color: #fab387 !important; }
+        .llm-tok-cmt { color: #8c92a4 !important; font-style: italic; }
+        .llm-tok-fn { color: #89b4fa !important; }
+        .llm-tok-cls { color: #f9e2af !important; }
+        """ : """
+        .llm-tok-kw { color: #7c3aed !important; font-weight: 600; }
+        .llm-tok-str { color: #15803d !important; }
+        .llm-tok-num { color: #c2410c !important; }
+        .llm-tok-cmt { color: #64748b !important; font-style: italic; }
+        .llm-tok-fn { color: #1d4ed8 !important; }
+        .llm-tok-cls { color: #a16207 !important; }
+        """)
+        math, math * {
+          font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', 'DejaVu Serif', serif !important;
+          line-height: 1.25 !important;
+        }
+        math[display="block"] { display: block !important; text-align: center !important; margin: 0.9em 0 !important; overflow-x: auto !important; }
         .llm-code-bar, .llm-tbl-pin {
           position: absolute; top: 5px; right: 6px; display: flex; gap: 4px; z-index: 5;
           font-family: -apple-system, 'SF Pro Text', sans-serif !important; font-size: 11px !important; line-height: 1 !important;

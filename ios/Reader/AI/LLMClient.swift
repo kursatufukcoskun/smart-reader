@@ -116,6 +116,10 @@ enum GeminiClient {
     static func stream(model: String, system: String, contents: [[String: Any]], maxTokens: Int) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                var inTok = 0, outTok = 0, cacheTok = 0
+                defer {
+                    AiUsageStore.shared.record(provider: "gemini", model: model, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: cacheTok)
+                }
                 do {
                     let req = try makeRequest(model: model, system: system, contents: contents, maxTokens: maxTokens, stream: true)
                     let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -130,6 +134,11 @@ enum GeminiClient {
                         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         guard let data = payload.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                        if let u = obj["usageMetadata"] as? [String: Any] {
+                            inTok = (u["promptTokenCount"] as? Int) ?? inTok
+                            outTok = (u["candidatesTokenCount"] as? Int) ?? outTok
+                            cacheTok = (u["cachedContentTokenCount"] as? Int) ?? cacheTok
+                        }
                         let chunk = try text(from: obj)
                         if !chunk.isEmpty { continuation.yield(chunk) }
                     }
@@ -150,6 +159,15 @@ enum GeminiClient {
             throw ClaudeError.http(http.statusCode, ClaudeClient.apiMessage(String(decoding: data, as: UTF8.self)))
         }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ClaudeError.badResponse }
+        if let u = obj["usageMetadata"] as? [String: Any] {
+            AiUsageStore.shared.record(
+                provider: "gemini",
+                model: model,
+                inputTokens: (u["promptTokenCount"] as? Int) ?? 0,
+                outputTokens: (u["candidatesTokenCount"] as? Int) ?? 0,
+                cacheReadTokens: (u["cachedContentTokenCount"] as? Int) ?? 0
+            )
+        }
         return try text(from: obj)
     }
 }

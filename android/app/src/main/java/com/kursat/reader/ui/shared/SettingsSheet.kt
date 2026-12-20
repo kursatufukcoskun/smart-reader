@@ -251,6 +251,7 @@ fun SettingsSheet(
 
             // Diller ve seslendirme
             LanguageSettingsCard(settings = settings, state = state)
+            EngagementSettingsCard(settings = settings, state = state)
 
             // Kaydet ve bağlantıyı test et
             Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 2.dp) {
@@ -501,6 +502,49 @@ private fun <T> ChoiceRow(
                     DropdownMenuItem(text = { Text(label(o)) }, onClick = { onSelect(o); open = false })
                 }
             }
+        }
+    }
+}
+
+/** Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri ve ara soru sıklığı. */
+@Composable
+private fun EngagementSettingsCard(settings: ReaderSettings, state: com.kursat.reader.model.ReaderSettingsState) {
+    @Composable
+    fun toggle(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+    val freq = listOf(0 to "Kapalı", 3000 to "Az (~12 sayfa)", 1500 to "Orta (~6 sayfa)", 800 to "Sık (~3 sayfa)")
+    Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 2.dp) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Sıkılmadan okuma", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            toggle(
+                "Zorlanınca öneri göster",
+                "Göz gezdirme, sık geri dönme ya da yavaşlama fark edilince: sadeleştir, özetle, dinle",
+                state.struggleHints
+            ) { v -> settings.update { it.copy(struggleHints = v) } }
+            toggle(
+                "Bölüm başında yönlendirici sorular",
+                "Bölüm açılınca spoiler içermeyen 3 soru önerisi (dokunursan hazırlanır)",
+                state.preChapterQuestions
+            ) { v -> settings.update { it.copy(preChapterQuestions = v) } }
+            toggle(
+                "Odak süresi biterken iyi bırakma yeri",
+                "Süre dolmadan 2 dk önce sonraki sahne arası / bölüm sonu ne kadar uzakta, söyler",
+                state.stopHints
+            ) { v -> settings.update { it.copy(stopHints = v) } }
+            ChoiceRow(
+                title = "Okurken ara soru (EPUB)",
+                options = freq.map { it.first },
+                selected = freq.firstOrNull { it.first == state.checkpointWords }?.first ?: 1500,
+                label = { w -> freq.first { it.first == w }.second },
+                onSelect = { w -> settings.update { it.copy(checkpointWords = w) } }
+            )
         }
     }
 }

@@ -23,6 +23,7 @@ class SettingsView extends StatelessWidget {
               _AiSection(),
               SizedBox(height: 12),
               _GoalSection(),
+              _EngagementSection(),
               SizedBox(height: 12),
               _SyncSection(),
               SizedBox(height: 12),
@@ -152,6 +153,48 @@ class _AiSectionState extends State<_AiSection> {
       ]),
       const SizedBox(height: 4),
       Text('Anahtarlar yalnızca bu bilgisayarda, yalnızca senin okuyabildiğin (0600) bir dosyada saklanır.', style: Theme.of(context).textTheme.bodySmall),
+    ]);
+  }
+}
+
+class _EngagementSection extends StatelessWidget {
+  const _EngagementSection();
+
+  static const _freq = {0: 'Kapalı', 3000: 'Az (~12 sayfa)', 1500: 'Orta (~6 sayfa)', 800: 'Sık (~3 sayfa)'};
+
+  @override
+  Widget build(BuildContext context) {
+    final rs = context.watch<ReaderSettings>();
+    final s = rs.state;
+    return _section(context, 'Sıkılmadan okuma', [
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Zorlanınca öneri göster'),
+        subtitle: const Text('Göz gezdirme, sık geri dönme ya da yavaşlama fark edilince: sadeleştir, özetle, sesliye geç'),
+        value: s.struggleHints,
+        onChanged: (v) => rs.update((x) => x.copyWith(struggleHints: v)),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Bölüm başında yönlendirici sorular'),
+        subtitle: const Text('Bölüm açılınca spoiler içermeyen 3 soru önerisi (dokunursan hazırlanır)'),
+        value: s.preChapterQuestions,
+        onChanged: (v) => rs.update((x) => x.copyWith(preChapterQuestions: v)),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Odak süresi biterken iyi bırakma yeri'),
+        subtitle: const Text('Süre dolmadan 2 dk önce sonraki sahne arası / bölüm sonu ne kadar uzakta, söyler'),
+        value: s.stopHints,
+        onChanged: (v) => rs.update((x) => x.copyWith(stopHints: v)),
+      ),
+      const SizedBox(height: 4),
+      const Text('Okurken ara soru (yalnızca EPUB, az önce okunan kısımdan)'),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        for (final e in _freq.entries)
+          ChoiceChip(label: Text(e.value), selected: s.checkpointWords == e.key, onSelected: (_) => rs.update((x) => x.copyWith(checkpointWords: e.key))),
+      ]),
     ]);
   }
 }

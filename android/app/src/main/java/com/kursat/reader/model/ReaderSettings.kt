@@ -358,6 +358,12 @@ data class ReaderSettingsState(
     val ttsTechFilter: Boolean = false,
     /** Hız okuma (RSVP) hızı, kelime/dk */
     val rsvpWpm: Int = 300,
+    /** Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri. */
+    val struggleHints: Boolean = true,
+    val preChapterQuestions: Boolean = true,
+    val stopHints: Boolean = true,
+    /** Ara soru sıklığı (okunan kelime); 0 = kapalı. */
+    val checkpointWords: Int = 1500,
     /** Dil öğrenme modu: ipuçları ve zor kelimeler seviyeye (CEFR) göre seçilir; bilinen kelimeler elenir. */
     val learnMode: Boolean = false,
     val learnAuto: Boolean = false,
@@ -436,6 +442,26 @@ data class ReaderSettingsState(
                   tab-size: 4; text-indent: 0 !important;
                 }
                 pre code { background-color: transparent !important; padding: 0 !important; font-size: 0.84em !important; white-space: inherit !important; }
+                ${if (t.isEink) """
+                .llm-tok-kw { font-weight: 700 !important; }
+                .llm-tok-cmt { font-style: italic !important; opacity: 0.72; }""" else if (t.isDark) """
+                .llm-tok-kw { color: #cba6f7 !important; font-weight: 600; }
+                .llm-tok-str { color: #a6e3a1 !important; }
+                .llm-tok-num { color: #fab387 !important; }
+                .llm-tok-cmt { color: #8c92a4 !important; font-style: italic; }
+                .llm-tok-fn { color: #89b4fa !important; }
+                .llm-tok-cls { color: #f9e2af !important; }""" else """
+                .llm-tok-kw { color: #7c3aed !important; font-weight: 600; }
+                .llm-tok-str { color: #15803d !important; }
+                .llm-tok-num { color: #c2410c !important; }
+                .llm-tok-cmt { color: #64748b !important; font-style: italic; }
+                .llm-tok-fn { color: #1d4ed8 !important; }
+                .llm-tok-cls { color: #a16207 !important; }"""}
+                math, math * {
+                  font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', 'DejaVu Serif', serif !important;
+                  line-height: 1.25 !important;
+                }
+                math[display="block"] { display: block !important; text-align: center !important; margin: 0.9em 0 !important; overflow-x: auto !important; }
                 .llm-code-bar, .llm-tbl-pin {
                   position: absolute; top: 5px; right: 6px; display: flex; gap: 4px; z-index: 5;
                   font-family: Roboto, sans-serif !important; font-size: 11px !important; line-height: 1 !important;
@@ -772,6 +798,10 @@ class ReaderSettings(context: Context) {
             ttsShowInPage = prefs.getBoolean("ttsShowInPage", false),
             ttsTechFilter = prefs.getBoolean("ttsTechFilter", false),
             rsvpWpm = prefs.getInt("rsvpWpm", 300),
+            struggleHints = prefs.getBoolean("struggleHints", true),
+            preChapterQuestions = prefs.getBoolean("preChapterQuestions", true),
+            stopHints = prefs.getBoolean("stopHints", true),
+            checkpointWords = prefs.getInt("checkpointWords", 1500),
             learnMode = prefs.getBoolean("learnMode", false),
             learnAuto = prefs.getBoolean("learnAuto", false),
             learnLevel = prefs.getString("learnLevel", "B1") ?: "B1"
@@ -893,6 +923,10 @@ class ReaderSettings(context: Context) {
             .putBoolean("ttsShowInPage", s.ttsShowInPage)
             .putBoolean("ttsTechFilter", s.ttsTechFilter)
             .putInt("rsvpWpm", s.rsvpWpm)
+            .putBoolean("struggleHints", s.struggleHints)
+            .putBoolean("preChapterQuestions", s.preChapterQuestions)
+            .putBoolean("stopHints", s.stopHints)
+            .putInt("checkpointWords", s.checkpointWords)
             .putBoolean("learnMode", s.learnMode)
             .putBoolean("learnAuto", s.learnAuto)
             .putString("learnLevel", s.learnLevel)
@@ -931,8 +965,10 @@ object FontInstaller {
     val literataCSS: String
         get() {
             val reg = java.io.File(dir, "Literata-Regular.ttf")
-            if (!reg.exists()) return ""
-            return "@font-face { font-family: 'LiterataReader'; src: url('file://${reg.absolutePath}'); font-weight: 200 900; font-style: normal; }"
+            val ita = java.io.File(dir, "Literata-Italic.ttf")
+            val rCss = if (reg.exists()) "@font-face { font-family: 'LiterataReader'; src: url('file://${reg.absolutePath}'); font-weight: 200 900; font-style: normal; }\n" else ""
+            val iCss = if (ita.exists()) "@font-face { font-family: 'LiterataReader'; src: url('file://${ita.absolutePath}'); font-weight: 200 900; font-style: italic; }\n" else ""
+            return rCss + iCss
         }
 }
 

@@ -200,6 +200,41 @@
                 return parts.join('\n\n');
               };
 
+              // İyi bırakma yeri: görünür alanın ortasından sonraki ilk sahne arası/başlığa kadar kelime sayısı.
+              function isSceneBreak(el) {
+                if (el.tagName === 'HR') return true;
+                if (/^H[1-6]$/.test(el.tagName)) return true;
+                var cls = (el.className && typeof el.className === 'string') ? el.className : '';
+                if (/(scene|space-?break|section-?break|ornament|asterism|separator|dinkus)/i.test(cls)) return true;
+                var t = (el.textContent || '').replace(/\s+/g, '');
+                return t.length > 0 && t.length <= 12 && /^[*•·⁂§#~◆◇❧☙✦✧—–\-_=.oO0]+$/.test(t) && /[*•·⁂§#~◆◇❧☙✦✧]/.test(t);
+              }
+              window.__llmNextBreak = function () {
+                var paged = (typeof mode !== 'undefined' && mode === 'paged');
+                var mid = (paged ? window.innerWidth : window.innerHeight) * 0.5;
+                var words = 0, seen = false;
+                var els = document.querySelectorAll(BLOCKS + ',hr,div');
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  if (el.closest('.llm-tr')) continue;
+                  var brk = isSceneBreak(el);
+                  if (el.tagName === 'DIV' && !brk) continue;
+                  if (!brk && el.querySelector(BLOCKS)) continue;
+                  var r = el.getBoundingClientRect();
+                  if (r.height === 0 && el.tagName !== 'HR') continue;
+                  if ((paged ? r.right : r.bottom) <= mid) continue;
+                  if (brk) {
+                    if (seen) return JSON.stringify({ words: words });
+                    continue;
+                  }
+                  seen = true;
+                  var t = plain(el).trim();
+                  if (t) words += t.split(/\s+/).length;
+                  if (words > 8000) return 'null';
+                }
+                return 'null';
+              };
+
               function cleanNodes() {
                 var out = [], n;
                 var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
@@ -389,7 +424,9 @@
                 if (/noteref|doc-noteref/.test(type)) return true;
                 var t = (a.textContent || '').trim();
                 if (/^[\[\(]?\s*[\d*†‡§#]{1,4}\s*[\]\)]?$/.test(t)) return true;
-                return !!a.closest('sup') && t.length <= 6;
+                if (!!a.closest('sup') && t.length <= 6) return true;
+                return /\b(section|sec|figure|fig|table|equation|eq|chapter|ch|appendix|listing|bölüm|şekil|tablo|denklem)\b\.?\s*\d/i.test(t) ||
+                  (href.charAt(0) === '#' && t.length > 0 && t.length <= 40);
               }
               document.addEventListener('click', function (e) {
                 var a = e.target && e.target.closest && e.target.closest('a[href]');
@@ -641,6 +678,37 @@
                 pinDock = d;
               };
 
+              // ---- Hafif çevrimdışı syntax highlighter ----
+              var LLM_KW = /^(?:def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|is|None|True|False|try|except|finally|with|lambda|yield|pass|break|continue|raise|assert|global|nonlocal|async|await|function|const|let|var|new|this|super|extends|implements|interface|type|enum|export|default|switch|case|do|throw|catch|typeof|instanceof|void|null|undefined|true|false|final|static|abstract|override|late|required|fn|pub|mod|use|struct|impl|trait|match|mut|ref|unsafe|where|loop|move|self|Self|int|float|double|bool|char|string|String|auto|package|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|GROUP|ORDER|BY|AS|ON)$/;
+              var LLM_TOK_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Z][A-Za-z0-9_]{1,}\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+              function escHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+              function highlightCodeEl(pre) {
+                var target = pre.querySelector('code') || pre;
+                if (target.children.length > 0) return;
+                var txt = target.textContent || '';
+                if (txt.length < 16 || txt.length > 20000) return;
+                var out = '', last = 0, m;
+                LLM_TOK_RE.lastIndex = 0;
+                while ((m = LLM_TOK_RE.exec(txt)) !== null) {
+                  if (m.index > last) out += escHtml(txt.slice(last, m.index));
+                  var tok = m[0], cls = '';
+                  var c0 = tok.charAt(0);
+                  if (c0 === '#' || tok.slice(0, 2) === '//' || tok.slice(0, 2) === '/*') cls = 'llm-tok-cmt';
+                  else if (c0 === '"' || c0 === "'") cls = 'llm-tok-str';
+                  else if (c0 >= '0' && c0 <= '9') cls = 'llm-tok-num';
+                  else if (LLM_KW.test(tok)) cls = 'llm-tok-kw';
+                  else if (c0 >= 'A' && c0 <= 'Z') cls = 'llm-tok-cls';
+                  else {
+                    var nextCh = txt.slice(LLM_TOK_RE.lastIndex).match(/^\s*\(/);
+                    if (nextCh) cls = 'llm-tok-fn';
+                  }
+                  out += cls ? '<span class="' + cls + '">' + escHtml(tok) + '</span>' : escHtml(tok);
+                  last = LLM_TOK_RE.lastIndex;
+                }
+                if (last < txt.length) out += escHtml(txt.slice(last));
+                target.innerHTML = out;
+              }
+
               // ---- Teknik kitap yardımcıları: <pre> kod araç çubuğu ve <table> sabitleme ----
               window.__llmDecorateTech = function () {
                 if (!document.body) return;
@@ -649,6 +717,7 @@
                   var raw = (pre.innerText || pre.textContent || '').trim();
                   if (raw.length < 16) return;
                   pre.setAttribute('data-llm-tech', '1');
+                  highlightCodeEl(pre);
                   var bar = document.createElement('div');
                   bar.className = 'llm-code-bar';
                   function mk(label, fn) {

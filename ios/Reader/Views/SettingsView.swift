@@ -69,6 +69,8 @@ struct SettingsView: View {
 
                 GoalSettingsSection()
 
+                EngagementSettingsSection()
+
                 Section {
                     SyncSettingsRows()
                 } header: {
@@ -184,5 +186,43 @@ struct LanguageSettingsSection: View {
             Text("Hedef dil; sözlük, açıklama, çeviri ve özetlerin dilidir. Seslendirme dili farklıysa metin okunmadan önce o dile çevrilir. Sistem sesi ücretsizdir; Gemini sesi daha doğaldır, yalnızca okunan paragraflar üretilir ve cihazda saklanır.")
         }
         .onAppear { cacheBytes = GeminiTTS.cacheSize() }
+    }
+}
+
+/// Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri ve ara soru sıklığı.
+struct EngagementSettingsSection: View {
+    @EnvironmentObject var settings: ReaderSettings
+
+    private static let freq: [(Int, String)] = [(0, "Kapalı"), (3000, "Az (~12 sayfa)"), (1500, "Orta (~6 sayfa)"), (800, "Sık (~3 sayfa)")]
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $settings.struggleHints) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Zorlanınca öneri göster")
+                    Text("Göz gezdirme, sık geri dönme ya da yavaşlama fark edilince: sadeleştir, özetle, dinle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle(isOn: $settings.preChapterQuestions) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bölüm başında yönlendirici sorular")
+                    Text("Bölüm açılınca spoiler içermeyen 3 soru önerisi (dokunursan hazırlanır)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle(isOn: $settings.stopHints) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Odak süresi biterken iyi bırakma yeri")
+                    Text("Süre dolmadan 2 dk önce sonraki sahne arası / bölüm sonu ne kadar uzakta, söyler")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Picker("Okurken ara soru (EPUB)", selection: $settings.checkpointWords) {
+                ForEach(Self.freq, id: \.0) { Text($0.1).tag($0.0) }
+            }
+        } header: {
+            Text("Sıkılmadan okuma")
+        }
     }
 }

@@ -24,7 +24,10 @@ import '../epub/epub_package.dart';
 import '../model/book.dart';
 import '../model/bookmark.dart';
 import '../ui/shared/position_conflict.dart';
+import '../model/engagement.dart';
 import '../model/enums.dart';
+import '../model/focus.dart';
+import '../model/reading_tracker.dart' show durationText;
 import '../model/highlight.dart';
 import '../model/known_words.dart';
 import '../core/language_detect.dart';
@@ -69,6 +72,14 @@ class _VisiblePara {
   final int id;
   final String text;
   const _VisiblePara(this.id, this.text);
+}
+
+/// Okurken araya giren tek soruluk hatırlama kartı.
+class CheckpointQuiz {
+  final String passage;
+  bool loading = true, revealed = false;
+  String? question, answer;
+  CheckpointQuiz(this.passage);
 }
 
 /// EPUB okuyucunun durumu ve mantığı. Android `EPUBReaderModel`'in karşılığı: sayfa gömülü Chromium'da (CEF)
@@ -194,6 +205,7 @@ class EpubReaderModel extends ChangeNotifier {
       }
       _computeResume();
       app.tracker.begin(bookId, book.wordPosition);
+      _startEngagement();
       notifyListeners();
     } catch (e) {
       loadError = '$e';
@@ -293,6 +305,7 @@ class EpubReaderModel extends ChangeNotifier {
       js('window.__llmFindShow(${jsString(find.$1)}, ${find.$2}, ${jsString(find.$3)})');
     }
     _restored = true;
+    _maybeOfferPreChapter();
     _loadWaiter?.complete();
     _loadWaiter = null;
   }
@@ -306,6 +319,7 @@ class EpubReaderModel extends ChangeNotifier {
       js('if (window.__llmSetStyle) { window.__llmSetStyle(${jsString(css)}); $mjs }');
     }
     _applyReadingAids();
+    _checkpoint.every = app.settings.state.checkpointWords;
     notifyListeners();
   }
 
@@ -509,6 +523,7 @@ class EpubReaderModel extends ChangeNotifier {
       } else {
         app.tracker.jumped(nb.wordPosition);
       }
+      _engagePosition(nb.wordPosition, jumped: !_restored);
     }
     if (_restored) {
       app.focus.onReadingProgress(bookID: bookId, chapterIndex: chapterIndex, atChapterEnd: atChapterEnd);
@@ -1591,6 +1606,258 @@ class EpubReaderModel extends ChangeNotifier {
     return BookContext.assemble(sections, budget, label);
   }
 
+  // ---- Sıkılmadan okuma: zorlanma önerisi, bölüm öncesi sorular, ara soru, iyi bırakma yeri ----
+
+  final EngagementMonitor _engage = EngagementMonitor();
+  late final CheckpointCounter _checkpoint = CheckpointCounter(app.settings.state.checkpointWords);
+  Timer? _engageTick, _struggleTimer, _preTimer;
+
+  /// Gösterilen zorlanma önerisi (bant).
+  StruggleKind? struggle;
+
+  /// Bölüm başında "Bu bölüme başlarken" önerisi gösterilen bölüm.
+  int? preChapterOffer;
+  final Set<int> _preOffered = {};
+
+  /// Okurken araya giren tek soruluk kart.
+  CheckpointQuiz? checkpoint;
+
+  /// Odak süresi biterken iyi bırakma yeri önerisi.
+  StopHint? stopHint;
+  int _stopHintRun = -1;
+
+  void _startEngagement() {
+    _engageTick = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_disposed || !_restored || book.chapterWords == null) return;
+      if (!app.tracker.isActive || _engageBusy) return;
+      _recordEngagement(book.wordPosition);
+    });
+    app.focus.addListener(_onFocusChanged);
+  }
+
+  void _stopEngagement() {
+    _engageTick?.cancel();
+    _struggleTimer?.cancel();
+    _preTimer?.cancel();
+    app.focus.removeListener(_onFocusChanged);
+  }
+
+  /// Okur başka bir şeyle meşgulken (sesli okuma, hız okuma, pacer, yapay zekâ paneli) izleme yapılmaz.
+  bool get _engageBusy => speech.isActive || rsvpOpen || pacerOpen || ai.isPresented || study != null || hasSelection;
+
+  void _engagePosition(double pos, {required bool jumped}) {
+    if (jumped) {
+      _engage.jumped();
+      _checkpoint.jumped(pos);
+      return;
+    }
+    if (_engageBusy) {
+      _checkpoint.jumped(pos);
+      return;
+    }
+    _recordEngagement(pos);
+    if (_checkpoint.record(pos) && app.settings.state.checkpointWords > 0 && checkpoint == null) _askCheckpoint();
+  }
+
+  void _recordEngagement(double pos) {
+    if (!app.settings.state.struggleHints || struggle != null) return;
+    final k = _engage.record(DateTime.now(), pos, app.tracker.wordsPerMinute);
+    if (k == null) return;
+    struggle = k;
+    _struggleTimer?.cancel();
+    _struggleTimer = Timer(const Duration(seconds: 30), () {
+      struggle = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  String get struggleText => switch (struggle) {
+        StruggleKind.skimming => 'Hızlı geçiyorsun, göz gezdiriyor gibisin.',
+        StruggleKind.rereading => 'Bu kısma birkaç kez döndün, zor gibi.',
+        StruggleKind.slow => 'Bu kısım ağır gidiyor gibi.',
+        null => '',
+      };
+
+  void dismissStruggle() {
+    struggle = null;
+    _struggleTimer?.cancel();
+    _engage.acknowledged(DateTime.now());
+    notifyListeners();
+  }
+
+  /// Ekrandaki paragrafları sade bir dille yeniden anlatır.
+  Future<void> simplifyVisible() async {
+    dismissStruggle();
+    final paras = await _visibleParas(false);
+    final text = paras.map((p) => p.text).join('\n\n');
+    if (text.trim().isEmpty) {
+      _alert('Ekranda sadeleştirilecek metin bulunamadı.');
+      return;
+    }
+    final fast = _cfg(LLMTier.fast);
+    ai.start(AIRequest(
+      title: 'Sade anlatım',
+      system: Prompts.assistantSystem,
+      user: Prompts.simplify(text.length > 12000 ? text.substring(0, 12000) : text, book.title),
+      config: fast,
+      cacheKey: ResponseCache.key(['simplify', fast.cacheID, text]),
+    ));
+  }
+
+  Future<void> struggleSummarize() async {
+    dismissStruggle();
+    await summarizeChapter();
+  }
+
+  void struggleListen() {
+    dismissStruggle();
+    if (!speech.isActive) speech.start();
+  }
+
+  void _maybeOfferPreChapter() {
+    final s = app.settings.state;
+    final cw = book.chapterWords;
+    if (!s.preChapterQuestions || cw == null || chapterIndex >= cw.length) return;
+    if (_restoreFraction > 0.02 || cw[chapterIndex] < 600 || !_preOffered.add(chapterIndex)) return;
+    preChapterOffer = chapterIndex;
+    _preTimer?.cancel();
+    _preTimer = Timer(const Duration(seconds: 25), () {
+      preChapterOffer = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void dismissPreChapter() {
+    preChapterOffer = null;
+    _preTimer?.cancel();
+    notifyListeners();
+  }
+
+  Future<void> showPreChapter() async {
+    dismissPreChapter();
+    final text = await _chapterText();
+    if (text.trim().length < 300) {
+      _alert('Bu bölümde soru hazırlamak için yeterli metin yok.');
+      return;
+    }
+    final idx = chapterIndex, name = chapterTitle(idx);
+    final fast = _cfg(LLMTier.fast);
+    ai.start(AIRequest(
+      title: 'Bu bölüme başlarken',
+      system: Prompts.assistantSystem,
+      user: Prompts.preChapter(text.length > 60000 ? text.substring(0, 60000) : text, name, book.title),
+      config: fast,
+      cacheKey: ResponseCache.key(['prech', fast.cacheID, book.id, '$idx']),
+    ));
+  }
+
+  Future<void> _askCheckpoint() async {
+    final upto = await evalString('window.__llmTextUpToViewport()') ?? '';
+    final maxChars = (_checkpoint.every * 7).clamp(2000, 12000);
+    final passage = upto.length > maxChars ? upto.substring(upto.length - maxChars) : upto;
+    if (passage.trim().length < 400 || _disposed) return;
+    final q = CheckpointQuiz(passage);
+    checkpoint = q;
+    notifyListeners();
+    try {
+      final out = await app.llm.complete(_cfg(LLMTier.fast), system: Prompts.assistantSystem, user: Prompts.checkpoint(passage, book.title), maxTokens: 400);
+      final card = Prompts.parseFlashcard(out);
+      if (card == null) throw const FormatException('Soru üretilemedi.');
+      q.question = card.$1;
+      q.answer = card.$2;
+    } catch (e) {
+      // Sessizce vazgeç: ara soru okumayı bölmemeli.
+      if (identical(checkpoint, q)) checkpoint = null;
+      debugPrint('checkpoint: $e');
+    }
+    q.loading = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  void revealCheckpoint() {
+    checkpoint?.revealed = true;
+    notifyListeners();
+  }
+
+  void dismissCheckpoint() {
+    checkpoint = null;
+    notifyListeners();
+  }
+
+  void addCheckpointCard() {
+    final q = checkpoint;
+    if (q == null || q.question == null || q.answer == null) return;
+    final quote = q.passage.length > 300 ? '…${q.passage.substring(q.passage.length - 300)}' : q.passage;
+    final ok = app.vocab.addCard(q.question!, q.answer!, quote, book.id, book.title);
+    checkpoint = null;
+    showToast(ok ? 'Tekrar kartı eklendi' : 'Bu kart zaten ekli');
+  }
+
+  void _onFocusChanged() {
+    final f = app.focus;
+    if (stopHint != null && f.phase != FocusPhase.focus) {
+      stopHint = null;
+      notifyListeners();
+    }
+    if (!app.settings.state.stopHints || !_restored || _disposed) return;
+    if (f.phase != FocusPhase.focus || f.paused || f.goalKind != FocusGoalKind.timed) return;
+    if (app.tracker.currentBook != bookId.toUpperCase()) return;
+    final left = f.remaining.inSeconds;
+    if (left > 120 || left <= 5 || _stopHintRun == f.runId) return;
+    _stopHintRun = f.runId;
+    _computeStopHint(left);
+  }
+
+  Future<void> _computeStopHint(int remaining) async {
+    if (book.chapterWords == null) return;
+    final s = await evalString('window.__llmNextBreak ? window.__llmNextBreak() : null');
+    double? breakWords;
+    if (s != null) {
+      try {
+        breakWords = ((jsonDecode(s) as Map<String, dynamic>)['words'] as num?)?.toDouble();
+      } catch (_) {}
+    }
+    final t = app.tracker;
+    stopHint = planStop(
+      breakSeconds: breakWords == null ? null : t.secondsToRead(breakWords),
+      chapterSeconds: t.secondsToRead(chapterWordsLeft),
+      remainingSeconds: remaining,
+    );
+    if (!_disposed) notifyListeners();
+  }
+
+  String get stopHintText {
+    final h = stopHint;
+    if (h == null) return '';
+    final where = h.isChapterEnd ? 'Bölüm sonuna' : 'Sonraki sahne arasına';
+    final d = durationText(h.seconds);
+    return switch (h.advice) {
+      StopAdvice.withinTime => 'Odak süresi bitiyor · $where ~$d: orada bırakmak iyi olur.',
+      StopAdvice.extend => 'Odak süresi bitiyor · $where ~$d var.',
+      StopAdvice.far => 'Odak süresi bitiyor · doğal bir ara yakında değil (~$d).',
+    };
+  }
+
+  void extendFocusToBreak() {
+    final h = stopHint;
+    stopHint = null;
+    if (h != null) app.focus.extend(h.extendMinutes);
+    notifyListeners();
+  }
+
+  Future<void> stopHintBookmark() async {
+    stopHint = null;
+    if (!hasBookmarkHere) await toggleBookmark();
+    notifyListeners();
+  }
+
+  void dismissStopHint() {
+    stopHint = null;
+    notifyListeners();
+  }
+
   // ---- İlerleme bilgileri ----
 
   bool get atChapterEnd {
@@ -1617,6 +1884,7 @@ class EpubReaderModel extends ChangeNotifier {
     _snippetTimer?.cancel();
     _resumeTimer?.cancel();
     _searchTimer?.cancel();
+    if (ready) _stopEngagement();
     app.settings.removeListener(_onSettings);
     if (ready) app.settings.removeListener(speech.settingsChanged);
     _lib.removeListener(_onLibrary);

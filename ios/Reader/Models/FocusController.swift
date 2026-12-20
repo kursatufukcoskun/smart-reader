@@ -34,6 +34,8 @@ final class FocusController: ObservableObject {
     @Published private(set) var sessions: [FocusSession] = []
     @Published var finished: FocusSession?
     @Published var breakFinished = false
+    /// Her yeni oturumda artar (arayüz "bu oturum için gösterildi" takibi için).
+    private(set) var runId = 0
 
     private weak var tracker: ReadingTracker?
     private weak var highlights: HighlightStore?
@@ -101,6 +103,7 @@ final class FocusController: ObservableObject {
         hlAtStart = highlights?.items.count ?? 0
         startChapter = curChapter
         activeBookID = bookID
+        runId += 1
 
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -172,6 +175,13 @@ final class FocusController: ObservableObject {
     }
 
     func skipBreak() { completeBreak() }
+
+    /// Süreli odak oturumunu uzatır (iyi bir bırakma yerine varmak için).
+    func extend(minutes: Int) {
+        guard phase == .focus, goalKind == .timed, minutes > 0 else { return }
+        focusMinutes += minutes
+        remainingSec += minutes * 60
+    }
 
     private var goalLabel: String {
         switch goalKind {

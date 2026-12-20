@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../ai/ai_usage.dart';
 import '../../core/iso_date.dart';
 import '../../model/book.dart';
 import '../../model/focus.dart';
@@ -33,6 +34,7 @@ class _StatsViewState extends State<StatsView> {
     final lib = context.watch<LibraryStore>();
     final settings = context.watch<ReaderSettings>();
     final focus = context.watch<FocusController>();
+    final aiUsage = context.watch<AiUsageStore>();
     final books = lib.books;
     final buckets = tracker.buckets(_period, _bookId);
     final week = tracker.buckets(StatsPeriod.week, _bookId);
@@ -90,6 +92,8 @@ class _StatsViewState extends State<StatsView> {
           card('Odak (7 gün)', '${focus.minutesInLast(7)} dk', '${focus.sessionsInLast(7)} oturum', Icons.timer_outlined, Colors.teal),
           card('Odak (toplam)', '${focus.sessions.fold<int>(0, (a, s) => a + s.minutes)} dk', '${focus.sessions.length} oturum', Icons.psychology_outlined, Colors.cyan),
         ]),
+        const SizedBox(height: 12),
+        _AiUsageCard(usage: aiUsage),
         const SizedBox(height: 12),
         Card(
           child: Padding(
@@ -338,4 +342,84 @@ class _HeatPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _HeatPainter old) => old.minutes != minutes || old.today != today;
+}
+
+class _AiUsageCard extends StatelessWidget {
+  final AiUsageStore usage;
+  const _AiUsageCard({required this.usage});
+
+  @override
+  Widget build(BuildContext context) {
+    final today = usage.todaySummary;
+    final month = usage.monthSummary;
+    final total = usage.totalSummary;
+    final breakdown = usage.modelBreakdownThisMonth;
+    final theme = Theme.of(context);
+
+    Widget stat(String label, AiUsageSummary s) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, style: theme.textTheme.labelMedium),
+            const SizedBox(height: 4),
+            Text(AiUsageStore.formatUsd(s.costUsd), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text('${AiUsageStore.formatTokens(s.totalTokens)} tok · ${s.requests} istek', style: theme.textTheme.bodySmall),
+          ]),
+        );
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.auto_awesome, color: Colors.amber, size: 18),
+            const SizedBox(width: 6),
+            Expanded(child: Text('AI Kullanımı ve Tahmini Maliyet', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold))),
+            if (total.requests > 0)
+              TextButton(
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('AI istatistiklerini sıfırla'),
+                      content: const Text('Kaydedilmiş token ve maliyet verileri silinecek.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Vazgeç')),
+                        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sıfırla')),
+                      ],
+                    ),
+                  );
+                  if (ok == true) await usage.reset();
+                },
+                child: const Text('Sıfırla'),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          Row(children: [
+            stat('Bugün', today),
+            stat('Bu ay', month),
+            stat('Toplam', total),
+          ]),
+          if (breakdown.isNotEmpty) ...[
+            const Divider(height: 20),
+            for (final item in breakdown)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(children: [
+                  Expanded(
+                    child: Text(item.key, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+                  ),
+                  Text(
+                    '${AiUsageStore.formatTokens(item.summary.inputTokens)}↑ ${AiUsageStore.formatTokens(item.summary.outputTokens)}↓ · ${AiUsageStore.formatUsd(item.summary.costUsd)}',
+                    style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ]),
+              ),
+          ] else
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text('Henüz LLM çağrısı kaydedilmedi.', style: theme.textTheme.bodySmall),
+            ),
+        ]),
+      ),
+    );
+  }
 }

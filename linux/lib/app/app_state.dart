@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../ai/ai_usage.dart';
 import '../ai/assistant.dart';
 import '../ai/llm_client.dart';
 import '../core/article_importer.dart';
@@ -41,6 +42,7 @@ class AppState {
   final GoogleAuth auth;
   final SyncManager sync;
   final LLMClient llm;
+  final AiUsageStore aiUsage;
   final ResponseCache cache;
   final String deviceID;
   final GeminiTts geminiTts;
@@ -53,7 +55,7 @@ class AppState {
   final RecommendationStore recs;
 
   AppState._(this.dir, this.secrets, this.settings, this.library, this.highlights, this.bookmarks, this.vocab, this.tracker, this.auth,
-      this.sync, this.llm, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.journal, this.hlReviews, this.recs, this.deviceLabel);
+      this.sync, this.llm, this.aiUsage, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.journal, this.hlReviews, this.recs, this.deviceLabel);
 
   Future<void> setDeviceLabel(String v) async {
     deviceLabel = v.trim().isEmpty ? 'Linux' : v.trim();
@@ -100,9 +102,10 @@ class AppState {
       dir: dir,
       deviceLabel: label.isEmpty ? 'Linux' : label,
     );
-    final app = AppState._(dir, secrets, settings, library, highlights, bookmarks, vocab, tracker, auth, sync, LLMClient(secrets),
+    final aiUsage = AiUsageStore(dir);
+    final app = AppState._(dir, secrets, settings, library, highlights, bookmarks, vocab, tracker, auth, sync, LLMClient(secrets, usage: aiUsage), aiUsage,
         ResponseCache(dir), device, GeminiTts(secrets, dir), FocusController(dir, tracker, highlights), knownWords, bookCards, journal, HighlightReviewStore(dir), RecommendationStore(dir), label.isEmpty ? 'Linux' : label);
-    await Future.wait([app.focus.load(), app.hlReviews.load(), app.recs.load()]);
+    await Future.wait([app.aiUsage.load(), app.focus.load(), app.hlReviews.load(), app.recs.load()]);
     vocab.onMastered = (e) {
       final sample = '${e.paragraph} ${e.word}';
       final lang = (LanguageDetect.detect(sample.length > 600 ? sample.substring(0, 600) : sample) ?? TargetLanguage.en).code;

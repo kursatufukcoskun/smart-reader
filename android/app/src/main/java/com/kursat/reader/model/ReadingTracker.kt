@@ -71,7 +71,9 @@ class ReadingTracker(private val context: Context) {
     private val _entries = MutableStateFlow<List<ReadingEntry>>(emptyList())
     val entries: StateFlow<List<ReadingEntry>> = _entries.asStateFlow()
 
-    private var currentBook: String? = null
+    /** Şu an okunan kitap (oturum açıksa, büyük harf). */
+    var currentBook: String? = null
+        private set
     private var lastActivityMs: Long = 0L
     private var lastPos: Double? = null
     private var timerJob: Job? = null
@@ -116,6 +118,9 @@ class ReadingTracker(private val context: Context) {
         lastPos = null
         save()
     }
+
+    /** Okur son iki dakikada etkin miydi (boşta değil)? */
+    val isActive: Boolean get() = appActive && System.currentTimeMillis() - lastActivityMs < idleLimitMs
 
     /** Kullanıcı etkileşimi (idle sayacını sıfırlar). */
     fun touch() {

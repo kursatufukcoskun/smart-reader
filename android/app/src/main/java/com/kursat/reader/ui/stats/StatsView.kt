@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kursat.reader.ai.AiUsageStore
+import com.kursat.reader.ai.AiUsageSummary
 import com.kursat.reader.model.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -88,6 +90,7 @@ fun StatsView(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item { YearlyGoalCard(library = library, tracker = tracker, settings = settings) }
+            item { AiUsageCard() }
             item { ReadingHeatmapCard(tracker = tracker, bookID = selectedBookID) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -387,5 +390,100 @@ private fun StatCard(
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+@Composable
+private fun AiUsageCard() {
+    val rev by AiUsageStore.revision.collectAsState()
+    val today = remember(rev) { AiUsageStore.todaySummary() }
+    val month = remember(rev) { AiUsageStore.monthSummary() }
+    val total = remember(rev) { AiUsageStore.totalSummary() }
+    val breakdown = remember(rev) { AiUsageStore.modelBreakdownThisMonth() }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("AI istatistiklerini sıfırla") },
+            text = { Text("Kaydedilmiş token ve maliyet verileri silinecek.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    AiUsageStore.reset()
+                    confirmReset = false
+                }) { Text("Sıfırla") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Vazgeç") }
+            }
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "AI Kullanımı ve Tahmini Maliyet",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (total.requests > 0) {
+                    TextButton(onClick = { confirmReset = true }) { Text("Sıfırla") }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AiUsageStatCol("Bugün", today, Modifier.weight(1f))
+                AiUsageStatCol("Bu ay", month, Modifier.weight(1f))
+                AiUsageStatCol("Toplam", total, Modifier.weight(1f))
+            }
+            if (breakdown.isNotEmpty()) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (item in breakdown) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                item.key,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${AiUsageStore.formatTokens(item.summary.inputTokens)}↑ ${AiUsageStore.formatTokens(item.summary.outputTokens)}↓ · ${AiUsageStore.formatUsd(item.summary.costUsd)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "Henüz LLM çağrısı kaydedilmedi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiUsageStatCol(label: String, s: AiUsageSummary, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(AiUsageStore.formatUsd(s.costUsd), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "${AiUsageStore.formatTokens(s.totalTokens)} tok · ${s.requests} istek",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

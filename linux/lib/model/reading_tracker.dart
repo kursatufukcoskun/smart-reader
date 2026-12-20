@@ -125,6 +125,9 @@ class ReadingTracker extends ChangeNotifier {
 
   void touch() => _lastActivity = DateTime.now();
 
+  /// Okur son iki dakikada etkin miydi (boşta değil)?
+  bool get isActive => appActive && DateTime.now().difference(_lastActivity) < _idleLimit;
+
   /// Okuma konumu değişti (kelime cinsinden). Yalnızca makul ileri adımlar "okunan" sayılır.
   void moved(double to) {
     touch();

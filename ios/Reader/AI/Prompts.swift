@@ -264,6 +264,59 @@ enum Prompts {
     }
 
     /// Uzun aradan sonra kitaba dönen okur için: kaldığı yerden hemen önceyi kısaca hatırlatır.
+    /// Zorlanılan pasajı sadeleştirir.
+    static func simplify(text: String, bookTitle: String) -> String {
+        """
+        Kitap: \(bookTitle)
+        Okur aşağıdaki pasajda zorlanıyor. Pasajı \(lang) dilinde, daha sade anlat:
+        • Kısa, açık cümleler kullan; anlamı ve sırayı koru, yeni bilgi ekleme.
+        • Önemli terim ve adları orijinal haliyle parantez içinde ver.
+        • En sona tek satır: **Özü:** pasajın ana fikri.
+
+        \"\"\"
+        \(text)
+        \"\"\"
+        """
+    }
+
+    /// Bölüme başlamadan dikkat yönlendiren, spoiler içermeyen sorular.
+    static func preChapter(text: String, chapter: String, bookTitle: String) -> String {
+        """
+        Kitap: \(bookTitle)
+        Bölüm: \(chapter)
+
+        Okur bu bölümü okumaya başlamak üzere. Okurken aklında tutması için 3 yönlendirici soru yaz (\(lang)):
+        • Sorular okurun dikkatini bölümün ana fikrine, çatışmasına ya da kavramlarına yöneltsin.
+        • SPOILER VERME: olay sonucunu, sürprizleri, cevabı ele veren hiçbir ayrıntı yazma; bölümün ilk sayfalarında açıkça görünmeyen ad ya da olayı anma.
+        • Her soru tek satır, "• " ile başlasın. Giriş ya da kapanış cümlesi yazma.
+
+        Bölüm metni (yalnızca soruları hazırlamak için, okura gösterilmeyecek):
+        \"\"\"
+        \(text)
+        \"\"\"
+        """
+    }
+
+    /// Okurken araya giren tek soruluk hatırlama sorusu (yalnızca az önce okunan kısımdan).
+    static func checkpoint(text: String, bookTitle: String) -> String {
+        """
+        Kitap: \(bookTitle)
+        Okur aşağıdaki pasajı az önce okudu. Okuduğunu hatırlayıp hatırlamadığını yoklamak için TEK bir soru yaz:
+        • Yalnızca bu pasaja dayansın; pasajın en önemli fikrini, olayını ya da kavramını sorsun (ayrıntı avcılığı ya da evet/hayır sorusu olmasın).
+        • Cevap kısa ve net olsun (1-2 cümle).
+        • Dil: \(lang).
+
+        Yalnızca şu biçimde yanıt ver:
+        SORU: ...
+        CEVAP: ...
+
+        Pasaj:
+        \"\"\"
+        \(text)
+        \"\"\"
+        """
+    }
+
     static let resume = "Kitaba uzun bir aradan sonra döndüm. Kaldığım yerden hemen öncesini (okuduğum son sayfa ya da bölümün sonunu) 3 cümleyle hatırlat: kimler vardı, ne oluyordu, nerede kalmıştı. Spoiler yok."
 
     /// Bir bölümden okurun hatırlaması gereken 3-5 içgörü ister (satır başına bir içgörü).

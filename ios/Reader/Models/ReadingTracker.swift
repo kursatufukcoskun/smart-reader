@@ -102,6 +102,12 @@ final class ReadingTracker: ObservableObject {
         save()
     }
 
+    /// Şu an okunan kitap (oturum açıksa).
+    var activeBook: UUID? { currentBook }
+
+    /// Okur son iki dakikada etkin miydi (boşta değil)?
+    var isActive: Bool { appActive && Date().timeIntervalSince(lastActivity) < idleLimit }
+
     /// Kullanıcı etkileşimi (idle sayacını sıfırlar).
     func touch() { lastActivity = Date() }
 
