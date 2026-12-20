@@ -2507,7 +2507,7 @@ class EPUBReaderModel(
 
               // ---- Hafif çevrimdışı syntax highlighter ----
               var LLM_KW = /^(?:def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|is|None|True|False|try|except|finally|with|lambda|yield|pass|break|continue|raise|assert|global|nonlocal|async|await|function|const|let|var|new|this|super|extends|implements|interface|type|enum|export|default|switch|case|do|throw|catch|typeof|instanceof|void|null|undefined|true|false|final|static|abstract|override|late|required|fn|pub|mod|use|struct|impl|trait|match|mut|ref|unsafe|where|loop|move|self|Self|int|float|double|bool|char|string|String|auto|package|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|GROUP|ORDER|BY|AS|ON)$/;
-              var LLM_TOK_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Z][A-Za-z0-9_]{1,}\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+              var LLM_TOK_RE = /("{3}[\s\S]*?"{3}|'{3}[\s\S]*?'{3}|\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Z][A-Za-z0-9_]{1,}\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
               function escHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
               function highlightCodeEl(pre) {
                 var target = pre.querySelector('code') || pre;
