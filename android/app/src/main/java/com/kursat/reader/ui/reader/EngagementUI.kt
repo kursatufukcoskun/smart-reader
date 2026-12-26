@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,20 +47,20 @@ fun BoxScope.EngagementOverlays(model: EPUBReaderModel, topPadding: Dp, bottomPa
         ) {
             stop?.let { h ->
                 EngagementBar(e.stopHintText(h), onDismiss = { e.dismissStopHint() }) {
-                    if (h.advice == StopAdvice.extend) TextButton(onClick = { e.extendFocusToBreak() }) { Text("${h.extendMinutes} dk uzat") }
-                    if (h.advice == StopAdvice.far) TextButton(onClick = { e.stopHintBookmark() }) { Text("Yer imi bırak") }
+                    if (h.advice == StopAdvice.extend) FilledTonalButton(onClick = { e.extendFocusToBreak() }) { Text("${h.extendMinutes} dk uzat") }
+                    if (h.advice == StopAdvice.far) FilledTonalButton(onClick = { e.stopHintBookmark() }) { Text("Yer imi bırak") }
                 }
             }
             struggle?.let { k ->
                 EngagementBar(e.struggleText(k), onDismiss = { e.dismissStruggle() }) {
-                    if (k != StruggleKind.skimming) TextButton(onClick = { e.simplifyVisible() }) { Text("Sadeleştir") }
-                    TextButton(onClick = { e.struggleSummarize() }) { Text("Özetle") }
-                    TextButton(onClick = { e.struggleListen() }) { Text("Dinle") }
+                    if (k != StruggleKind.skimming) FilledTonalButton(onClick = { e.simplifyVisible() }) { Text("Sadeleştir") }
+                    FilledTonalButton(onClick = { e.struggleSummarize() }) { Text("Özetle") }
+                    FilledTonalButton(onClick = { e.struggleListen() }) { Text("Dinle") }
                 }
             }
             if (pre != null) {
                 EngagementBar("Bu bölüme başlarken: aklında tutman için 3 soru", onDismiss = { e.dismissPreChapter() }) {
-                    TextButton(onClick = { e.showPreChapter() }) { Text("Göster") }
+                    FilledTonalButton(onClick = { e.showPreChapter() }) { Text("Soruları göster") }
                 }
             }
         }
@@ -110,12 +111,13 @@ fun BoxScope.EngagementOverlays(model: EPUBReaderModel, topPadding: Dp, bottomPa
 @Composable
 private fun EngagementBar(text: String, onDismiss: () -> Unit, actions: @Composable () -> Unit) {
     Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp, shadowElevation = 6.dp, modifier = Modifier.widthIn(max = 560.dp)) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 2.dp)) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text("✕", fontSize = 16.sp) }
             }
-            Row(modifier = Modifier.align(Alignment.End)) { actions() }
+            // Eylemler solda ve dolgulu: sağ üstteki çarpıyla karışmasın.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
         }
     }
 }

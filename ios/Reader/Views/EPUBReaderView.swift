@@ -79,10 +79,10 @@ struct EPUBReaderView: View {
             || model.glossTap != nil
     }
 
-    /// iPadOS'ta durum çubuğunu gizlemek, sheet `.large` konumuna büyütülünce UIKit'te
-    /// `_updatePresentedViewControllerStatusBarAppearanceIfNeeded` sonsuz layout döngüsüne (0x8BADF00D) yol açar.
+    /// Sheet açıkken çubuk gösterilmeli: iPadOS'ta durum çubuğu gizliyken sheet `.large` konumuna
+    /// büyütülünce UIKit sonsuz layout döngüsüne girer (0x8BADF00D). Yeni sheet'leri `hasActiveSheet`'e ekle.
     private var hideStatusBar: Bool {
-        UIDevice.current.userInterfaceIdiom != .pad && !chrome && !hasActiveSheet
+        !chrome && !hasActiveSheet
     }
 
     var body: some View {
