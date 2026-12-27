@@ -12,6 +12,7 @@ import '../../ai/prompts.dart';
 import '../../app/app_state.dart';
 import '../../model/enums.dart';
 import '../../model/vocab.dart';
+import '../../model/vocab_recall.dart';
 import '../ai/ai_panel.dart';
 import '../shared/markdown_text.dart';
 import '../shared/pronounce.dart';
@@ -127,6 +128,9 @@ class _EntryDialog extends StatelessWidget {
               MarkdownText(entry.explanation),
               const SizedBox(height: 12),
               Text('Kutu ${entry.box} · ${entry.reviews} tekrar · ${entry.bookTitle}', style: Theme.of(context).textTheme.labelSmall),
+              if (!entry.isCard)
+                if (context.read<EncounterStore>().summary(entry.id) case final seen?)
+                  Padding(padding: const EdgeInsets.only(top: 4), child: Text(seen, style: Theme.of(context).textTheme.labelSmall)),
             ]),
           ),
         ),

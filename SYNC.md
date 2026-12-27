@@ -35,6 +35,7 @@ Hepsi UTF-8 JSON, tarihler ISO-8601 (`2026-11-06T01:30:00Z`), anahtarlar sıral�
 | `known-words.json` | `{version, items:[KnownWord], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (dil öğrenme modunda "bildiğim kelimeler"). |
 | `bookcards.json` | `{version, items:[BookCard], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (kitap içi bilgi kartları: kişi, yer, kavram). |
 | `journal.json` | `{version, items:[JournalEntry], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (bölüm sonu okuma günlüğü notları ve hisleri). |
+| `encounters.json` | `{version, items:[VocabEncounter], deleted:{id: tarih}}` | Kayıt başına `updatedAt` kuralı (defterdeki kelimelerin hangi kitapta, hangi bölümlerde karşılaşıldığı). |
 | `settings.json` | `updatedAt` + ayarlar | `updatedAt` yeni olan kazanır. **Yalnızca `highlightColor` uygulanır**; tema, yazı tipi/boyutu, satır aralığı, kenar boşluğu, kolon ve okuma modu cihaza özeldir (ekranlar farklı), dosyada yer alsa da diğer cihaza uygulanmaz. |
 
 Her senkronda sıra: uzak dosyayı indir → yerelle birleştir → yereli güncelle → birleşik sonucu,
@@ -62,6 +63,9 @@ Eski istemciler bilmedikleri alanları yok sayar; yeni istemciler alan yoksa var
 
 ### JournalEntry
 `id` (UUID), `bookID`, `chapter` (0'dan bölüm/sayfa indeksi), `chapterTitle`, `mood?` (isteğe bağlı kısa duygu etiketi/emoji), `note` (okurun bölüm sonu 1-2 cümlelik izlenimi), `createdAt`, `updatedAt`. Silme: `deleted[id]`. Eski istemciler `journal.json` dosyasını yok sayar.
+
+### VocabEncounter
+`id` (`<kelimeId>|<kitapId>`, büyük harf), `vocabID`, `bookID`, `chapters` (0'dan bölüm indeksleri, sıralı, tekrarsız), `updatedAt`. Bir kelime ekranda 1,5 sn görünür kalınca o bölüm eklenir; aynı bölüm yeniden okununca kayıt değişmez. `VocabEntry` içinde değil ayrı dosyada tutulur: "göründü" bilgisi, başka cihazda yapılmış daha eski damgalı bir tekrarın üzerine yazmasın. Eski istemciler dosyayı yok sayar.
 
 ### Highlight
 `id, bookID, bookTitle, text, note, color(yellow|green|blue|pink|orange), style?(highlight|underline|wavy; yoksa highlight), kind?(boşsa kullanıcı vurgusu; "insight" ise yapay zekâ içgörüsü: yalnızca bölüm/sayfa konumu taşır, metinde işaretlenmez), createdAt, updatedAt, location`

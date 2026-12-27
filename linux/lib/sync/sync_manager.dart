@@ -19,8 +19,10 @@ import '../model/reading_tracker.dart';
 import '../model/settings.dart';
 import '../model/synced_store.dart';
 import '../model/vocab.dart';
+import '../model/vocab_recall.dart';
 import 'drive_client.dart';
 import 'google_auth.dart';
+import 'sync_progress.dart';
 
 enum SyncState { signedOut, idle, syncing, error }
 
@@ -34,6 +36,7 @@ class SyncManager extends ChangeNotifier {
   final KnownWordStore knownWords;
   final BookCardStore bookCards;
   final JournalStore journal;
+  final EncounterStore encounters;
   final BookmarkStore bookmarks;
   final ReadingTracker tracker;
   final ReaderSettings settings;
@@ -47,6 +50,9 @@ class SyncManager extends ChangeNotifier {
   String? lastSync;
   String? transferNote;
 
+  /// Süren senkronun/aktarımın yüzdesi; iş yoksa null.
+  SyncProgress? progress;
+
   bool _busy = false, _transferring = false, _pendingResync = false;
   Timer? _debounce;
 
@@ -58,6 +64,7 @@ class SyncManager extends ChangeNotifier {
     required this.knownWords,
     required this.bookCards,
     required this.journal,
+    required this.encounters,
     required this.bookmarks,
     required this.tracker,
     required this.settings,
@@ -81,6 +88,7 @@ class SyncManager extends ChangeNotifier {
     knownWords.onChanged = syncSoon;
     bookCards.onChanged = syncSoon;
     journal.onChanged = syncSoon;
+    encounters.onChanged = syncSoon;
     bookmarks.onChanged = syncSoon;
     library.onChanged = syncSoon;
     JsonFile(File(p.join(dir.path, 'sync-state.json'))).read().then((j) {
@@ -102,6 +110,20 @@ class SyncManager extends ChangeNotifier {
     state = s;
     error = err;
     notifyListeners();
+  }
+
+  void _progress(SyncProgress? p) {
+    // Yalnızca görünen metin değişince bildir (her veri parçasında arayüzü yeniden çizme).
+    if (p?.text == progress?.text) return;
+    progress = p;
+    notifyListeners();
+  }
+
+  /// Ek tur gerekirse (`_pendingResync`) yüzde geri gitmez.
+  void _dataStep(int done, int total) {
+    final p = SyncProgress.data(done, total);
+    if (_transferring) return;
+    if (progress == null || p.fraction > progress!.fraction) _progress(p);
   }
 
   Future<T?> _fetch<T>(String name, Map<String, String> files, T Function(Map<String, dynamic>) parse, void Function(String?) raw) async {
@@ -162,6 +184,8 @@ class SyncManager extends ChangeNotifier {
       return;
     }
     _busy = true;
+    // Kitap aktarımı sürüyorsa onun yüzdesi görünmeye devam eder.
+    if (!_transferring) progress = SyncProgress.data(0, 1);
     _set(SyncState.syncing);
     var files = <String, String>{};
     try {
@@ -169,23 +193,32 @@ class SyncManager extends ChangeNotifier {
         _pendingResync = false;
         files = await drive.listFiles();
 
-        await _syncItems<Highlight>(name: 'highlights.json', files: files, store: highlights, fromJson: Highlight.fromJson);
-        await _syncItems<VocabEntry>(name: 'vocab.json', files: files, store: vocab, fromJson: VocabEntry.fromJson);
-        await _syncItems<KnownWord>(name: 'known-words.json', files: files, store: knownWords, fromJson: KnownWord.fromJson);
-        await _syncItems<BookCard>(name: 'bookcards.json', files: files, store: bookCards, fromJson: BookCard.fromJson);
-        await _syncItems<JournalEntry>(name: 'journal.json', files: files, store: journal, fromJson: JournalEntry.fromJson);
-        await _syncItems<Bookmark>(name: 'bookmarks.json', files: files, store: bookmarks, fromJson: Bookmark.fromJson);
-        await _syncLibrary(files);
-        await _syncProgress(files);
-        await _syncReadingLog(files);
-        await _syncSettings(files);
+        final steps = <Future<void> Function()>[
+          () => _syncItems<Highlight>(name: 'highlights.json', files: files, store: highlights, fromJson: Highlight.fromJson),
+          () => _syncItems<VocabEntry>(name: 'vocab.json', files: files, store: vocab, fromJson: VocabEntry.fromJson),
+          () => _syncItems<KnownWord>(name: 'known-words.json', files: files, store: knownWords, fromJson: KnownWord.fromJson),
+          () => _syncItems<BookCard>(name: 'bookcards.json', files: files, store: bookCards, fromJson: BookCard.fromJson),
+          () => _syncItems<JournalEntry>(name: 'journal.json', files: files, store: journal, fromJson: JournalEntry.fromJson),
+          () => _syncItems<VocabEncounter>(name: 'encounters.json', files: files, store: encounters, fromJson: VocabEncounter.fromJson),
+          () => _syncItems<Bookmark>(name: 'bookmarks.json', files: files, store: bookmarks, fromJson: Bookmark.fromJson),
+          () => _syncLibrary(files),
+          () => _syncProgress(files),
+          () => _syncReadingLog(files),
+          () => _syncSettings(files),
+        ];
+        for (var i = 0; i < steps.length; i++) {
+          _dataStep(i + 1, steps.length + 1);
+          await steps[i]();
+        }
       } while (_pendingResync);
 
       lastSync = IsoDate.now();
       await JsonFile(File(p.join(dir.path, 'sync-state.json'))).write({'lastSync': lastSync});
+      if (!_transferring) progress = null;
       _set(SyncState.idle);
     } catch (e) {
       _busy = false;
+      if (!_transferring) progress = null;
       _set(SyncState.error, err: '$e');
       return;
     }
@@ -201,6 +234,7 @@ class SyncManager extends ChangeNotifier {
     } finally {
       _transferring = false;
       transferNote = null;
+      progress = null;
       notifyListeners();
     }
   }
@@ -312,9 +346,14 @@ class SyncManager extends ChangeNotifier {
       final c = files[LibraryStore.driveCoverName(id)];
       if (c != null) await drive.delete(c);
     }
-    for (final b in library.books.where((b) => !b.isRemoteOnly)) {
+    final local = library.books.where((b) => !b.isRemoteOnly).toList();
+    final pending = local.where((b) => files[LibraryStore.driveBookName(b.id, b.kind)] == null).length;
+    var sent = 0;
+    for (final b in local) {
       final name = LibraryStore.driveBookName(b.id, b.kind);
       if (files[name] == null) {
+        final index = sent++;
+        _progress(SyncProgress.books(index, pending, 0));
         File? tmp;
         try {
           File? file;
@@ -333,7 +372,7 @@ class SyncManager extends ChangeNotifier {
           if (await file.exists()) {
             transferNote = 'Yükleniyor: ${b.title}';
             notifyListeners();
-            await drive.uploadFile(name, null, file, mime);
+            await drive.uploadFile(name, null, file, mime, onProgress: (f) => _progress(SyncProgress.books(index, pending, f)));
           }
         } finally {
           if (tmp != null && await tmp.exists()) await tmp.delete();
@@ -354,7 +393,7 @@ class SyncManager extends ChangeNotifier {
   }
 
   /// Bulutta duran kitabı bu cihaza indirir (kitaba dokununca çağrılır).
-  Future<void> downloadBook(String id) async {
+  Future<void> downloadBook(String id, {void Function(double part)? onProgress}) async {
     final b = library.book(id);
     if (b == null || !b.isRemoteOnly) return;
     if (!auth.isSignedIn) throw Exception("Google oturumu kapalı. Ayarlar'dan yeniden bağlanın.");
@@ -363,7 +402,7 @@ class SyncManager extends ChangeNotifier {
     if (fid == null) throw Exception('Kitap dosyası Drive\'da bulunamadı. Diğer cihazın yüklemesini bekleyin.');
     final tmp = File(p.join(Directory.systemTemp.path, 'dl-${DateTime.now().microsecondsSinceEpoch}'));
     try {
-      await drive.downloadToFile(fid, tmp);
+      await drive.downloadToFile(fid, tmp, onProgress: onProgress);
       await library.installDownloaded(b.id, tmp);
     } finally {
       if (await tmp.exists()) await tmp.delete();

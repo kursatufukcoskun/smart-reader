@@ -119,6 +119,7 @@ struct VocabView: View {
 struct VocabDetail: View {
     let entry: VocabEntry
     @EnvironmentObject var vocab: VocabStore
+    @EnvironmentObject var encounters: EncounterStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -137,6 +138,9 @@ struct VocabDetail: View {
                     Text(markdown(entry.explanation)).font(.system(size: 18)).lineSpacing(5).textSelection(.enabled)
                     Text("\(entry.bookTitle) · \(entry.addedAt.formatted(date: .abbreviated, time: .omitted))")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if !entry.isCard, let seen = encounters.summary(entry.id) {
+                        Text(seen).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -267,5 +271,56 @@ struct ReviewView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(color)
+    }
+}
+
+// MARK: - Okurken hatırlama
+
+/// Defterdeki kelimeye okurken rastlanınca: önce hatırlatmayı dener (ilk görülen cümle), sonra anlamı açar.
+struct VocabRecallSheet: View {
+    let entry: VocabEntry
+    var onGrade: (Bool) -> Void
+    @EnvironmentObject var vocab: VocabStore
+    @EnvironmentObject var encounters: EncounterStore
+    @State private var revealed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text(entry.word).font(.title.bold())
+                PronounceButton(text: entry.word, context: entry.paragraph).font(.title3)
+            }
+            if !revealed { Text("Bu kelime defterinde. Hatırlıyor musun?").foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !entry.snippet.isEmpty {
+                        Text(highlighted(entry.snippet, word: entry.word)).font(.system(size: 16, design: .serif))
+                        Text(entry.bookTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if revealed {
+                        Divider()
+                        Text(markdown(entry.explanation)).lineSpacing(4)
+                        if let seen = encounters.summary(entry.id) {
+                            Text(seen).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if revealed {
+                HStack {
+                    Button { onGrade(false) } label: {
+                        Text("Unuttum · \(vocab.previewInterval(entry, grade: .again))").frame(maxWidth: .infinity)
+                    }.buttonStyle(.bordered)
+                    Button { onGrade(true) } label: {
+                        Text("Hatırladım · \(vocab.previewInterval(entry, grade: .good))").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent)
+                }
+            } else {
+                Button { withAnimation { revealed = true } } label: { Text("Anlamı göster").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
     }
 }

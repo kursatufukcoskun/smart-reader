@@ -169,6 +169,13 @@ class _EngagementSection extends StatelessWidget {
     return _section(context, 'Sıkılmadan okuma', [
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
+        title: const Text('Defterdeki kelimeleri metinde göster'),
+        subtitle: const Text('Kelime defterindeki kelimelerin altı silik noktalı çizilir; tıklayınca hatırlayıp hatırlamadığını sorar (EPUB)'),
+        value: s.vocabRecall,
+        onChanged: (v) => rs.update((x) => x.copyWith(vocabRecall: v)),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
         title: const Text('Zorlanınca öneri göster'),
         subtitle: const Text('Göz gezdirme, sık geri dönme ya da yavaşlama fark edilince: sadeleştir, özetle, sesliye geç'),
         value: s.struggleHints,
@@ -306,11 +313,15 @@ class _SyncSectionState extends State<_SyncSection> {
           leading: const Icon(Icons.cloud_done_outlined, color: Colors.green),
           title: Text(auth.email ?? 'Bağlı'),
           subtitle: Text(switch (sync.state) {
-            SyncState.syncing => sync.transferNote ?? 'Senkronlanıyor…',
             SyncState.error => 'Hata: ${sync.error}',
-            _ => 'Son senkron: ${_fmt(sync.lastSync)}',
+            _ => sync.progress?.text ?? (sync.state == SyncState.syncing ? 'Senkronlanıyor…' : 'Güncel · son senkron: ${_fmt(sync.lastSync)}'),
           }),
         ),
+        if (sync.progress != null) ...[
+          LinearProgressIndicator(value: sync.progress!.fraction),
+          if (sync.transferNote != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(sync.transferNote!, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+          const SizedBox(height: 12),
+        ],
         Row(children: [
           FilledButton(onPressed: sync.state == SyncState.syncing ? null : sync.syncNow, child: const Text('Şimdi senkronla')),
           const SizedBox(width: 8),

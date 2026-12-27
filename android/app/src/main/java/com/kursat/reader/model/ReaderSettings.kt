@@ -360,6 +360,8 @@ data class ReaderSettingsState(
     val rsvpWpm: Int = 300,
     /** Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri. */
     val struggleHints: Boolean = true,
+    /** Kelime defterindeki kelimelerin metinde altı çizilsin mi (EPUB). */
+    val vocabRecall: Boolean = true,
     val preChapterQuestions: Boolean = true,
     val stopHints: Boolean = true,
     /** Ara soru sıklığı (okunan kelime); 0 = kapalı. */
@@ -507,6 +509,7 @@ data class ReaderSettingsState(
                 ruby.llm-ruby rt { font-size: 0.5em !important; color: ${t.translationHex} !important; font-weight: 400 !important;
                                    font-family: sans-serif !important; line-height: 1 !important; letter-spacing: 0 !important; }
                 .llm-gl-hide rt.llm-rt { display: none !important; }
+                body .llm-voc { text-decoration: underline dotted rgba(128,128,128,0.75); text-decoration-thickness: 1.5px; text-underline-offset: 4px; cursor: pointer; }
                 body .llm-anchor { background-color: rgba(255,120,0,0.45) !important; border-radius: 3px; }
                 body .llm-find { background-color: rgba(255,120,0,0.55) !important; border-radius: 3px; }
                 body .llm-hl[data-style="underline"], body .llm-hl[data-style="wavy"] { background-color: transparent !important; text-decoration-thickness: 2px; text-underline-offset: 3px; border-radius: 0; }
@@ -799,6 +802,7 @@ class ReaderSettings(context: Context) {
             ttsTechFilter = prefs.getBoolean("ttsTechFilter", false),
             rsvpWpm = prefs.getInt("rsvpWpm", 300),
             struggleHints = prefs.getBoolean("struggleHints", true),
+            vocabRecall = prefs.getBoolean("vocabRecall", true),
             preChapterQuestions = prefs.getBoolean("preChapterQuestions", true),
             stopHints = prefs.getBoolean("stopHints", true),
             checkpointWords = prefs.getInt("checkpointWords", 1500),
@@ -924,6 +928,7 @@ class ReaderSettings(context: Context) {
             .putBoolean("ttsTechFilter", s.ttsTechFilter)
             .putInt("rsvpWpm", s.rsvpWpm)
             .putBoolean("struggleHints", s.struggleHints)
+            .putBoolean("vocabRecall", s.vocabRecall)
             .putBoolean("preChapterQuestions", s.preChapterQuestions)
             .putBoolean("stopHints", s.stopHints)
             .putInt("checkpointWords", s.checkpointWords)

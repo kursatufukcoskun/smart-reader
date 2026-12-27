@@ -23,6 +23,7 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - İçindekiler, yer imleri, vurgular paneli
 
 **Kitaplık**
+- Linux'ta EPUB/PDF dosyalarını, klasörleri ya da web bağlantılarını pencereye **sürükleyip bırakarak** ekleme
 - EPUB/PDF ekleme, kapak (Open Library'den arama), etiketler, arama
 - Okunmadı / Okunuyor / Bitti filtreleri, sayfa tabanlı ilerleme (~250 kelime = 1 sanal sayfa)
 - Günlük hedef halkası ve okuma serisi
@@ -59,6 +60,7 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
   - **Bölüm başında yönlendirici sorular:** yeni bir bölüme başlarken "aklında tutman için 3 soru" önerisi; dokununca spoiler içermeyen sorular hazırlanır (dokunmadan yapay zekâ çağrılmaz)
   - **Okurken ara soru:** ~3 / 6 / 12 sayfada bir, az önce okunan kısımdan tek bir hatırlama sorusu; cevabı göster, istersen tek dokunuşla FSRS tekrar kartı yap
   - **İyi bırakma yeri:** süreli odak oturumunun son 2 dakikasında sonraki sahne arası (`***`, `⁂`, `<hr>`, başlık) ya da bölüm sonu ne kadar uzakta söylenir: süre içindeyse "orada bırak", biraz ötedeyse "N dk uzat", çok uzaksa "yer imi bırak"
+- **Defterdeki kelimeler metinde** (EPUB; Ayarlar → Sıkılmadan okuma'dan kapatılabilir): kelime defterindeki kelimeler okuduğun kitapta geçince altı silik noktalı çizilir (*run → ran*, *hope → hoping*, *kitap → kitabını* gibi çekimler dahil). Dokununca önce "Hatırlıyor musun?" diye ilk gördüğün cümleyi gösterir, sonra anlamı açar; **Hatırladım / Unuttum** cevabı FSRS'e gerçek tekrar olarak işlenir. Kelime kartında "3 kitapta, 7 bölümde karşına çıktı" yazar. Yapay zekâ çağrısı yapmaz, çevrimdışı çalışır
 - **"Vaktim var" seçicisi:** kitaplıkta ~10 / ~20 / ~45 dk seçerek sıradaki bölüm süresi vaktine uyan kitapları öne çıkarma
 - **Kitap karnesi:** kitabı bitirince (ya da kitaplıkta uzun basınca) okuma süresi, gün/oturum, vurgu-not-kelime-kart sayıları ve vurgularından yapay zekâ kapanış özeti
 - **Günün vurgusu:** kitaplıkta her gün eski bir vurgu; kitapta aç ya da **alıntı kartı** (kitap adı, yazar, okuma temasıyla görsel) olarak paylaş
@@ -101,6 +103,7 @@ Her iki sürüm de aynı Google Drive senkron biçimini kullanır ([`SYNC.md`](S
 - Ana ekran widget'ı (son kitap, ilerleme, günlük hedef)
 
 **Senkronizasyon**
+- **Yüzdeli durum göstergesi:** önce veri dosyalarının, sonra yüklenen kitapların yüzdesi (kitaplıktaki bulut simgesinde ve Ayarlar'da); buluttaki bir kitap indirilirken de yüzde görünür
 - Google Drive `appDataFolder` (yalnızca `drive.appdata` kapsamı), OAuth 2.0 + PKCE
 - Kayıt bazlı `updatedAt` birleştirme ve silme için mezar taşı (tombstone) kuralları
 

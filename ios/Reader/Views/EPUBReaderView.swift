@@ -9,6 +9,7 @@ struct EPUBLoader: View {
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var bookmarks: BookmarkStore
     @EnvironmentObject var knownWords: KnownWordStore
+    @EnvironmentObject var encounters: EncounterStore
     @EnvironmentObject var bookCards: BookCardStore
     @EnvironmentObject var focus: FocusController
     @EnvironmentObject var vocab: VocabStore
@@ -35,6 +36,7 @@ struct EPUBLoader: View {
                 m.bookCards = bookCards
                 m.focus = focus
                 m.vocab = vocab
+                m.encounters = encounters
                 if let h = highlights.pendingJump, h.bookID == book.id {
                     highlights.pendingJump = nil
                     m.jumpAfterOpen(h)
@@ -76,7 +78,7 @@ struct EPUBReaderView: View {
         model.ai.isPresented || showTOC || showChat || showSearch || showJournal || showWrapUp
             || showConflict || model.cardsOpen || model.study != nil || model.hardWords != nil
             || model.editing != nil || model.dictionaryTerm != nil || model.footnote != nil
-            || model.glossTap != nil
+            || model.glossTap != nil || model.vocabHit != nil
     }
 
     /// iPadOS'ta durum çubuğunu gizlemek, sheet `.large` konumuna büyütülünce UIKit'te
@@ -281,6 +283,10 @@ struct EPUBReaderView: View {
                      nextChapter: { await model.rsvpNextChapter() },
                      onProgress: { model.rsvpProgress($0) },
                      onClose: { model.closeRsvp($0) })
+        }
+        .sheet(item: $model.vocabHit) { e in
+            VocabRecallSheet(entry: e) { model.gradeVocab(e, remembered: $0) }
+                .presentationDetents([.medium, .large])
         }
         .sheet(item: $model.glossTap) { t in
             GlossTapSheet(tap: t,

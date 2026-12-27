@@ -7,6 +7,8 @@
 
 struct _MyApplication {
   GtkApplication parent_instance;
+  FlMethodChannel* drop_channel;
+  gboolean drag_inside;
   char** dart_entrypoint_arguments;
 };
 
@@ -15,6 +17,62 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+// Dosya sürükle-bırak: olaylar "smart_reader/file_drop" kanalıyla Dart'a gider
+// (lib/ui/shared/file_drop.dart).
+static void drop_send(MyApplication* self, const gchar* method, FlValue* args) {
+  if (self->drop_channel == nullptr) return;
+  fl_method_channel_invoke_method(self->drop_channel, method, args, nullptr,
+                                  nullptr, nullptr);
+}
+
+static gboolean drag_motion_cb(GtkWidget*, GdkDragContext*, gint, gint, guint,
+                               gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (!self->drag_inside) {
+    self->drag_inside = TRUE;
+    drop_send(self, "enter", nullptr);
+  }
+  return FALSE;
+}
+
+// GTK bunu bırakmadan hemen önce de gönderir.
+static void drag_leave_cb(GtkWidget*, GdkDragContext*, guint,
+                          gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->drag_inside = FALSE;
+  drop_send(self, "leave", nullptr);
+}
+
+static void drag_data_received_cb(GtkWidget*, GdkDragContext*, gint, gint,
+                                  GtkSelectionData* data, guint, guint,
+                                  gpointer user_data) {
+  g_auto(GStrv) uris = gtk_selection_data_get_uris(data);
+  if (uris == nullptr) return;
+  g_autoptr(FlValue) list = fl_value_new_list();
+  for (gchar** u = uris; *u != nullptr; u++) {
+    fl_value_append_take(list, fl_value_new_string(*u));
+  }
+  drop_send(MY_APPLICATION(user_data), "drop", list);
+}
+
+static void setup_file_drop(MyApplication* self, FlView* view) {
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->drop_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "smart_reader/file_drop", FL_METHOD_CODEC(codec));
+  GtkWidget* widget = GTK_WIDGET(view);
+  gtk_drag_dest_set(
+      widget,
+      static_cast<GtkDestDefaults>(GTK_DEST_DEFAULT_MOTION |
+                                   GTK_DEST_DEFAULT_DROP),
+      nullptr, 0, GDK_ACTION_COPY);
+  gtk_drag_dest_add_uri_targets(widget);
+  g_signal_connect(widget, "drag-motion", G_CALLBACK(drag_motion_cb), self);
+  g_signal_connect(widget, "drag-leave", G_CALLBACK(drag_leave_cb), self);
+  g_signal_connect(widget, "drag-data-received",
+                   G_CALLBACK(drag_data_received_cb), self);
 }
 
 // Implements GApplication::activate.
@@ -58,6 +116,7 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  setup_file_drop(self, view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -105,6 +164,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_object(&self->drop_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 

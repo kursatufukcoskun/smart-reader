@@ -4,6 +4,7 @@ import 'package:webview_cef/webview_cef.dart';
 
 import 'app/app_state.dart';
 import 'ui/home_page.dart';
+import 'ui/shared/file_drop.dart';
 import 'ui/shared/focus_ui.dart';
 
 Future<void> main() async {
@@ -36,12 +37,13 @@ class SmartReaderApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: app.knownWords),
           ChangeNotifierProvider.value(value: app.bookCards),
           ChangeNotifierProvider.value(value: app.journal),
+          ChangeNotifierProvider.value(value: app.encounters),
           ChangeNotifierProvider.value(value: app.recs),
           ChangeNotifierProvider.value(value: app.aiUsage),
         ],
         child: MaterialApp(
           navigatorKey: _navigatorKey,
-          builder: (context, child) => FocusHost(navigatorKey: _navigatorKey, child: child ?? const SizedBox()),
+          builder: (context, child) => FocusHost(navigatorKey: _navigatorKey, child: FileDropHost(navigatorKey: _navigatorKey, child: child ?? const SizedBox())),
           title: 'Smart Reader',
           debugShowCheckedModeBanner: false,
           themeMode: ThemeMode.system,

@@ -99,15 +99,23 @@ class _SyncBadge extends StatelessWidget {
     final (icon, tip, color) = switch (sync.state) {
       SyncState.signedOut => (Icons.cloud_off_outlined, 'Google Drive bağlı değil', null),
       SyncState.idle => (Icons.cloud_done_outlined, 'Senkron güncel', Colors.green),
-      SyncState.syncing => (Icons.cloud_sync_outlined, sync.transferNote ?? 'Senkronlanıyor…', Colors.blue),
+      SyncState.syncing => (Icons.cloud_sync_outlined, 'Senkronlanıyor…', Colors.blue),
       SyncState.error => (Icons.cloud_off, 'Senkron hatası: ${sync.error}', Colors.red),
     };
+    final pr = sync.progress;
     return Tooltip(
-      message: tip,
-      child: IconButton(
-        icon: Icon(icon, color: color),
-        onPressed: sync.state == SyncState.signedOut ? null : sync.syncNow,
-      ),
+      message: pr == null ? tip : [pr.text, ?sync.transferNote].join('\n'),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Stack(alignment: Alignment.center, children: [
+          if (pr != null) SizedBox(width: 40, height: 40, child: CircularProgressIndicator(value: pr.fraction, strokeWidth: 3, backgroundColor: Colors.grey.withValues(alpha: 0.25))),
+          IconButton(
+            icon: Icon(pr != null ? Icons.cloud_sync_outlined : icon, color: pr != null ? Colors.blue : color),
+            onPressed: sync.state == SyncState.signedOut ? null : sync.syncNow,
+          ),
+        ]),
+        if (sync.state != SyncState.signedOut)
+          Text(pr != null ? '%${pr.percent}' : (sync.state == SyncState.error ? 'Hata' : 'Güncel'), style: Theme.of(context).textTheme.labelSmall),
+      ]),
     );
   }
 }

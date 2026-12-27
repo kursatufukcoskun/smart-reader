@@ -11,6 +11,7 @@ struct ReaderApp: App {
     @StateObject private var knownWords = KnownWordStore()
     @StateObject private var bookCards = BookCardStore()
     @StateObject private var journal = JournalStore()
+    @StateObject private var encounters = EncounterStore()
     @StateObject private var tracker = ReadingTracker()
     @StateObject private var focus = FocusController()
     @StateObject private var sync = SyncManager()
@@ -42,6 +43,7 @@ struct ReaderApp: App {
                 .environmentObject(knownWords)
                 .environmentObject(bookCards)
                 .environmentObject(journal)
+                .environmentObject(encounters)
                 .environmentObject(tracker)
                 .environmentObject(focus)
                 .environmentObject(sync)
@@ -61,13 +63,13 @@ struct ReaderApp: App {
                     case .inactive:
                         // Mac'te pencere kapanınca uygulama arka plana düşmeyebilir; veriyi şimdiden yaz
                         #if targetEnvironment(macCatalyst)
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); encounters.save(); tracker.save()
                         #endif
                     case .active:
                         settings.applySystem(dark: SystemAppearance.isDark)
                         sync.syncSoon()
                     case .background:
-                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); tracker.save()
+                        library.save(); highlights.save(); vocab.save(); bookmarks.save(); knownWords.save(); bookCards.save(); journal.save(); encounters.save(); tracker.save()
                         Task { await NotificationScheduler.refresh(settings: settings, tracker: tracker, vocab: vocab) }
                         WidgetBridge.update(library: library, tracker: tracker, settings: settings)
                         sync.syncSoon(inBackgroundTask: true)

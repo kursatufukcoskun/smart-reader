@@ -113,6 +113,12 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     /// Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, ara soru, iyi bırakma yeri.
     lazy var engagement = ReaderEngagement(model: self)
     @Published var glossTap: GlossTap?
+    /// Altı çizili bir defter kelimesine dokununca gösterilen kayıt.
+    @Published var vocabHit: VocabEntry?
+    weak var encounters: EncounterStore?
+    let vocabRecall = VocabRecall()
+    var vocabTask: Task<Void, Never>?
+    var vocabWatch: AnyCancellable?
     @Published var cardsOpen = false
     @Published var cardsFocus: UUID?
     @Published var rsvpOpen = false
@@ -319,10 +325,13 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
     func start() {
         tracker.begin(bookID: book.id, position: book.wordPosition)
         engagement.start()
+        startVocab()
     }
     func stop() {
         tracker.end()
         engagement.stop()
+        vocabTask?.cancel()
+        vocabWatch = nil
     }
 
     // MARK: - Gezinme
@@ -342,7 +351,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
         let ucc = webView.configuration.userContentController
         ucc.removeAllUserScripts()
-        let source = Self.baseScript + "\n" + Self.learnScript + "\n" + ReaderEngagement.script + "\nwindow.__llmSetStyle(\(jsString(settings.css))); \(modeJS)"
+        let source = Self.baseScript + "\n" + Self.learnScript + "\n" + ReaderEngagement.script + "\n" + VocabRecall.script + "\nwindow.__llmSetStyle(\(jsString(settings.css))); \(modeJS)"
         ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.loadFileURL(package.spine[idx].url, allowingReadAccessTo: Paths.base)
         saveProgress()
@@ -428,6 +437,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         applyBackground()
         webView.evaluateJavaScript("window.__llmSetStyle(\(jsString(settings.css))); \(modeJS)", completionHandler: nil)
         applyReadingAids()
+        applyVocab()
     }
 
     private var modeJS: String {
@@ -450,6 +460,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
             webView.evaluateJavaScript("window.__llmScrollToHighlight(\(jsString(hid.uuidString)))", completionHandler: nil)
         }
         applyReadingAids(force: true)
+        applyVocab(delay: 0)
         if let f = pendingFind {
             pendingFind = nil
             webView.evaluateJavaScript("window.__llmFindShow(\(jsString(f.query)), \(f.occurrence), \(jsString(f.before)))", completionHandler: nil)
@@ -485,6 +496,12 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         case "glossTap":
             if let w = body["word"] as? String, !w.isEmpty {
                 glossTap = GlossTap(word: w, gloss: body["gloss"] as? String ?? "", paragraph: body["paragraph"] as? String ?? "")
+            }
+        case "vocabTap":
+            if let id = body["id"] as? String { vocabHit = vocabEntry(id) }
+        case "vocabSeen":
+            if let id = body["id"] as? String, let e = vocabEntry(id) {
+                encounters?.record(e.id, bookID: book.id, chapter: chapterIndex)
             }
         case "selection":
             hasSelection = body["has"] as? Bool ?? false
@@ -2622,6 +2639,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         if (mode === 'paged' && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { turn(dx < 0 ? 1 : -1); return; }
         if (Math.abs(dx) > 10 || Math.abs(dy) > 10 || Date.now() - s.time > 350) return;
         if (e.target && e.target.closest && e.target.closest('a, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock')) return;
+        if (window.__llmVocTap && window.__llmVocTap(e.target)) return;
         var icn = e.target && e.target.closest && e.target.closest('.llm-ic');
         if (icn) { toggleOrig(icn.closest('.llm-tr')); return; }
         var pic = e.target && e.target.tagName === 'IMG' ? e.target : null;
@@ -2811,6 +2829,50 @@ extension EPUBReaderModel {
         unGloss([t.word])
         glossTap = nil
         toast = "“\(t.word)” bilinenlere eklendi"
+    }
+
+    // MARK: Defterdeki kelimeler metinde
+
+    func vocabEntry(_ id: String) -> VocabEntry? {
+        guard let u = UUID(uuidString: id) else { return nil }
+        return vocab?.entries.first { $0.id == u }
+    }
+
+    func startVocab() {
+        vocabWatch = vocab?.$entries
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyVocab() }
+    }
+
+    /// Liste değişmediyse betik sayfaya dokunmaz; bu yüzden sık çağrılabilir.
+    func applyVocab(delay: Double = 0.5) {
+        vocabTask?.cancel()
+        vocabTask = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard let self, !Task.isCancelled else { return }
+            let entries = self.settings.vocabRecall ? (self.vocab?.entries ?? []) : []
+            guard !entries.isEmpty else {
+                self.webView.evaluateJavaScript("if (window.__llmVocSet) window.__llmVocSet('en', [])", completionHandler: nil)
+                return
+            }
+            let chapter = self.chapterIndex
+            let sample = (try? await self.webView.evaluateJavaScript("window.__llmChapterText ? window.__llmChapterText().slice(0, 3000) : ''")) as? String ?? ""
+            guard !Task.isCancelled, chapter == self.chapterIndex else { return }
+            let lang = LanguageDetect.detect(sample)?.rawValue
+            let words = self.vocabRecall.words(for: entries, bookID: self.book.id, bookLang: lang)
+            guard let d = try? JSONSerialization.data(withJSONObject: words), let json = String(data: d, encoding: .utf8) else { return }
+            self.webView.evaluateJavaScript("if (window.__llmVocSet) window.__llmVocSet('\(lang ?? "en")', \(json))", completionHandler: nil)
+        }
+    }
+
+    /// Okurken verilen cevap, kelime defterindeki gerçek bir tekrar sayılır.
+    func gradeVocab(_ e: VocabEntry, remembered: Bool) {
+        let g: ReviewGrade = remembered ? .good : .again
+        let next = vocab?.previewInterval(e, grade: g) ?? ""
+        vocab?.review(e.id, grade: g)
+        vocabHit = nil
+        toast = "“\(e.word)” · sonraki tekrar: \(next)"
     }
 
     // MARK: Kitap kartları

@@ -36,6 +36,7 @@
       return;
     }
     if (t.closest('a, button, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock, #llm-lb')) return;
+    if (window.__llmVocTap && window.__llmVocTap(t)) return;
     var icn = t.closest('.llm-ic');
     if (icn) { window.__llmToggleOrig(icn); return; }
     if (t.tagName === 'IMG' && !t.closest('.llm-tr') && (t.naturalWidth >= 200 || t.getBoundingClientRect().width >= 80)) { window.__llmOpenLightbox(t); return; }

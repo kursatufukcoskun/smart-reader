@@ -7,11 +7,22 @@ struct SyncButton: View {
         Button {
             sync.syncSoon()
         } label: {
-            switch sync.state {
-            case .syncing: ProgressView()
-            case .error: Image(systemName: "exclamationmark.icloud")
-            case .signedOut: Image(systemName: "icloud.slash")
-            case .idle: Image(systemName: "checkmark.icloud")
+            if let p = sync.progress {
+                ZStack {
+                    Circle().stroke(.quaternary, lineWidth: 2.5)
+                    Circle().trim(from: 0, to: p.fraction).stroke(.tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text(verbatim: "%\(p.percent)").font(.system(size: 9, weight: .semibold)).monospacedDigit()
+                }
+                .frame(width: 28, height: 28)
+                .accessibilityLabel(p.text)
+            } else {
+                switch sync.state {
+                case .syncing: ProgressView()
+                case .error: Image(systemName: "exclamationmark.icloud")
+                case .signedOut: Image(systemName: "icloud.slash")
+                case .idle: Image(systemName: "checkmark.icloud")
+                }
             }
         }
         .disabled(!sync.isSignedIn)
@@ -25,10 +36,13 @@ struct SyncSettingsRows: View {
         if sync.isSignedIn {
             LabeledContent("Durum") {
                 switch sync.state {
-                case .syncing: Text("Senkronlanıyor…")
+                case .syncing: Text(sync.progress?.text ?? "Senkronlanıyor…")
                 case .error(let m): Text(m).foregroundStyle(.red).multilineTextAlignment(.trailing)
                 default: Text("Bağlı").foregroundStyle(.green)
                 }
+            }
+            if let p = sync.progress {
+                ProgressView(value: p.fraction) { Text(p.text).font(.footnote) }
             }
             if let note = sync.transferNote {
                 Text(note).font(.footnote).foregroundStyle(.secondary)

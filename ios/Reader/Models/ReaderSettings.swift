@@ -402,6 +402,8 @@ final class ReaderSettings: ObservableObject {
     /// Hız okuma (RSVP) hızı, kelime/dk
     @Published var rsvpWpm: Int { didSet { d.set(rsvpWpm, forKey: "rsvpWpm") } }
     /// Sıkılmadan okuma: zorlanma önerisi, bölüm başı sorular, iyi bırakma yeri.
+    /// Kelime defterindeki kelimelerin metinde altı çizilsin mi (EPUB).
+    @Published var vocabRecall: Bool { didSet { d.set(vocabRecall, forKey: "vocabRecall") } }
     @Published var struggleHints: Bool { didSet { d.set(struggleHints, forKey: "struggleHints") } }
     @Published var preChapterQuestions: Bool { didSet { d.set(preChapterQuestions, forKey: "preChapterQuestions") } }
     @Published var stopHints: Bool { didSet { d.set(stopHints, forKey: "stopHints") } }
@@ -455,6 +457,7 @@ final class ReaderSettings: ObservableObject {
         ttsShowInPage = d.bool(forKey: "ttsShowInPage")
         ttsTechFilter = d.bool(forKey: "ttsTechFilter")
         rsvpWpm = d.object(forKey: "rsvpWpm") as? Int ?? 300
+        vocabRecall = d.object(forKey: "vocabRecall") as? Bool ?? true
         struggleHints = d.object(forKey: "struggleHints") as? Bool ?? true
         preChapterQuestions = d.object(forKey: "preChapterQuestions") as? Bool ?? true
         stopHints = d.object(forKey: "stopHints") as? Bool ?? true
@@ -622,6 +625,7 @@ final class ReaderSettings: ObservableObject {
         ruby.llm-ruby rt { font-size: 0.5em !important; color: \(t.translationHex) !important; font-weight: 400 !important;
                            font-family: -apple-system, 'SF Pro Text', sans-serif !important; line-height: 1 !important; letter-spacing: 0 !important; }
         .llm-gl-hide rt.llm-rt { display: none !important; }
+        body .llm-voc { text-decoration: underline dotted rgba(128,128,128,0.75); text-decoration-thickness: 1.5px; text-underline-offset: 4px; cursor: pointer; }
         body .llm-anchor { background-color: rgba(255,120,0,0.45) !important; border-radius: 3px; }
         body .llm-find { background-color: rgba(255,120,0,0.55) !important; border-radius: 3px; }
         body .llm-hl[data-style="underline"], body .llm-hl[data-style="wavy"] { background-color: transparent !important; text-decoration-thickness: 2px; text-underline-offset: 3px; border-radius: 0; }

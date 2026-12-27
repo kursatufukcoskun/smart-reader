@@ -25,6 +25,7 @@ import '../model/book.dart';
 import '../model/bookmark.dart';
 import '../ui/shared/position_conflict.dart';
 import '../model/engagement.dart';
+import '../model/vocab_recall.dart';
 import '../model/enums.dart';
 import '../model/focus.dart';
 import '../model/reading_tracker.dart' show durationText;
@@ -131,7 +132,7 @@ class EpubReaderModel extends ChangeNotifier {
   List<FoldedText>? _searchTexts;
   (String, int, String)? _pendingFind;
 
-  String _baseScript = '', _desktopScript = '';
+  String _baseScript = '', _desktopScript = '', _vocabScript = '';
   double _restoreFraction = 0;
   String? _pendingFragment, _pendingHighlightID;
   bool _restored = false;
@@ -175,12 +176,14 @@ class EpubReaderModel extends ChangeNotifier {
       speech.addListener(notifyListeners);
       _baseScript = await rootBundle.loadString('assets/reader_base.js');
       _desktopScript = await rootBundle.loadString('assets/reader_desktop.js');
+      _vocabScript = await rootBundle.loadString('assets/reader_vocab.js');
       chapterIndex = b.position.clamp(0, pkg.spine.length - 1);
       scrollFraction = b.scrollFraction;
       _restoreFraction = b.scrollFraction;
       returnPoint = await _loadReturn();
       _lib.touch(bookId);
       app.settings.addListener(_onSettings);
+      app.vocab.addListener(_scheduleVocab);
       _lib.addListener(_onLibrary);
 
       web = WebviewManager().createWebView(loading: null);
@@ -284,7 +287,7 @@ class EpubReaderModel extends ChangeNotifier {
     final mjs = _modeJs;
     _lastCss = css;
     _lastMode = mjs;
-    web.executeJavaScript('$_baseScript\n$_desktopScript\nwindow.__llmSetStyle(${jsString(css)}); $mjs');
+    web.executeJavaScript('$_baseScript\n$_desktopScript\n$_vocabScript\nwindow.__llmSetStyle(${jsString(css)}); $mjs');
     await Future.delayed(const Duration(milliseconds: 60));
     _applyHighlightsToPage();
     final frag = _pendingFragment;
@@ -299,6 +302,7 @@ class EpubReaderModel extends ChangeNotifier {
       js('window.__llmScrollToHighlight(${jsString(hid)})');
     }
     _applyReadingAids(force: true);
+    _applyVocab();
     final find = _pendingFind;
     if (find != null) {
       _pendingFind = null;
@@ -320,6 +324,7 @@ class EpubReaderModel extends ChangeNotifier {
     }
     _applyReadingAids();
     _checkpoint.every = app.settings.state.checkpointWords;
+    _scheduleVocab();
     notifyListeners();
   }
 
@@ -427,6 +432,13 @@ class EpubReaderModel extends ChangeNotifier {
       case 'glossTap':
         glossTap = GlossTap('${m['word'] ?? ''}', '${m['gloss'] ?? ''}', '${m['paragraph'] ?? ''}');
         notifyListeners();
+      case 'vocabTap':
+        vocabHit = _vocabEntry('${m['id']}');
+        vocabRevealed = false;
+        notifyListeners();
+      case 'vocabSeen':
+        final e = _vocabEntry('${m['id']}');
+        if (e != null) app.encounters.record(e.id, bookId, chapterIndex);
       case 'center':
         onCenterTap?.call();
       case 'hlTap':
@@ -665,6 +677,7 @@ class EpubReaderModel extends ChangeNotifier {
     hasSelection = false;
     translationsHidden = false;
     glossesHidden = false;
+    vocabHit = null;
     if (!_speechLoading) speech.stopIfActive();
     web.loadUrl(_chapterUrl(idx));
     _saveProgress();
@@ -1478,6 +1491,58 @@ class EpubReaderModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- Defterdeki kelimeler metinde ----
+
+  final _recall = VocabRecall();
+  Timer? _vocabTimer;
+
+  /// Altı çizili bir defter kelimesine tıklanınca gösterilen kayıt.
+  VocabEntry? vocabHit;
+  bool vocabRevealed = false;
+
+  VocabEntry? _vocabEntry(String id) => app.vocab.items.where((e) => e.id.toUpperCase() == id.toUpperCase()).firstOrNull;
+
+  void _scheduleVocab() {
+    _vocabTimer?.cancel();
+    _vocabTimer = Timer(const Duration(milliseconds: 500), _applyVocab);
+  }
+
+  /// Liste değişmediyse betik sayfaya dokunmaz; bu yüzden sık çağrılabilir.
+  Future<void> _applyVocab() async {
+    if (!ready || _disposed) return;
+    if (!app.settings.state.vocabRecall || app.vocab.items.isEmpty) {
+      js("if (window.__llmVocSet) window.__llmVocSet('en', [])");
+      return;
+    }
+    final chapter = chapterIndex;
+    final sample = await evalString('window.__llmChapterText ? window.__llmChapterText().slice(0, 3000) : ""') ?? '';
+    if (_disposed || chapter != chapterIndex) return;
+    final lang = LanguageDetect.detect(sample)?.code;
+    final words = _recall.wordsFor(app.vocab.items, bookId, lang);
+    js('if (window.__llmVocSet) window.__llmVocSet(${jsString(lang ?? 'en')}, ${jsonEncode(words)})');
+  }
+
+  void revealVocab() {
+    vocabRevealed = true;
+    notifyListeners();
+  }
+
+  void dismissVocab() {
+    vocabHit = null;
+    notifyListeners();
+  }
+
+  /// Okurken verilen cevap, kelime defterindeki gerçek bir tekrar sayılır.
+  void gradeVocab(bool remembered) {
+    final e = vocabHit;
+    if (e == null) return;
+    final g = remembered ? ReviewGrade.good : ReviewGrade.again;
+    final next = app.vocab.previewInterval(e, g);
+    app.vocab.review(e.id, g);
+    vocabHit = null;
+    showToast('“${e.word}” · sonraki tekrar: $next');
+  }
+
   void toggleGlosses() {
     glossesHidden = !glossesHidden;
     js('window.__llmSetGlossHidden($glossesHidden)');
@@ -1881,6 +1946,8 @@ class EpubReaderModel extends ChangeNotifier {
     _disposed = true;
     _toastTimer?.cancel();
     _autoGlossTimer?.cancel();
+    _vocabTimer?.cancel();
+    if (ready) app.vocab.removeListener(_scheduleVocab);
     _snippetTimer?.cancel();
     _resumeTimer?.cancel();
     _searchTimer?.cancel();

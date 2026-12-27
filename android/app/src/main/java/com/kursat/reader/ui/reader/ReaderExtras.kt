@@ -6,7 +6,10 @@ import com.kursat.reader.model.Bookmark
 import com.kursat.reader.model.KnownWordStore
 import com.kursat.reader.model.LanguageDetect
 import com.kursat.reader.model.TargetLanguage
+import com.kursat.reader.model.ReviewGrade
 import com.kursat.reader.model.VocabDraft
+import com.kursat.reader.model.VocabEntry
+import com.kursat.reader.model.VocabRecall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -175,6 +178,73 @@ class ReaderExtras(private val model: EPUBReaderModel, private val app: ReaderAp
             model.webView.evaluateJavascript("window.getSelection().removeAllRanges()", null)
             model.showToast(if (n > 0) "$n kelime bilinenlere eklendi" else "Zaten biliniyor")
         }
+    }
+
+    // ---- Defterdeki kelimeler metinde ----
+
+    private val recall = VocabRecall()
+    private var vocabWatch: Job? = null
+    private var vocabJob: Job? = null
+
+    /** Altı çizili bir defter kelimesine dokununca gösterilen kayıt. */
+    val vocabHit = MutableStateFlow<VocabEntry?>(null)
+
+    fun startVocab() {
+        vocabWatch?.cancel()
+        vocabWatch = scope.launch { app.vocab.entries.collect { scheduleVocab() } }
+    }
+
+    fun stopVocab() {
+        vocabWatch?.cancel()
+        vocabJob?.cancel()
+    }
+
+    fun scheduleVocab() {
+        vocabJob?.cancel()
+        vocabJob = scope.launch {
+            delay(500)
+            markVocab()
+        }
+    }
+
+    /** Yeni bölüm açılınca hemen uygular. */
+    fun applyVocab() {
+        vocabHit.value = null
+        vocabJob?.cancel()
+        vocabJob = scope.launch { markVocab() }
+    }
+
+    /** Liste değişmediyse betik sayfaya dokunmaz; bu yüzden sık çağrılabilir. */
+    private suspend fun markVocab() {
+        val entries = app.vocab.entries.value
+        if (!app.settings.current.vocabRecall || entries.isEmpty()) {
+            model.webView.evaluateJavascript("if (window.__llmVocSet) window.__llmVocSet('en', [])", null)
+            return
+        }
+        val chapter = model.chapterIndex.value
+        val sample = model.evaluateJsString("window.__llmChapterText ? window.__llmChapterText().slice(0, 3000) : ''").orEmpty()
+        if (chapter != model.chapterIndex.value) return
+        val l = LanguageDetect.detect(sample)?.code
+        val arr = JSONArray()
+        recall.wordsFor(entries, model.book.value.id, l).forEach { (id, w) -> arr.put(JSONArray().put(id).put(w)) }
+        model.webView.evaluateJavascript("if (window.__llmVocSet) window.__llmVocSet('${l ?: "en"}', $arr)", null)
+    }
+
+    private fun entry(id: String) = app.vocab.entries.value.firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+    fun onVocabTap(id: String) { vocabHit.value = entry(id) }
+
+    fun onVocabSeen(id: String) {
+        entry(id)?.let { app.encounters.record(it.id, model.book.value.id, model.chapterIndex.value) }
+    }
+
+    /** Okurken verilen cevap, kelime defterindeki gerçek bir tekrar sayılır. */
+    fun gradeVocab(e: VocabEntry, remembered: Boolean) {
+        val g = if (remembered) ReviewGrade.good else ReviewGrade.again
+        val next = app.vocab.previewInterval(e, g)
+        app.vocab.review(e.id, g)
+        vocabHit.value = null
+        model.showToast("“${e.word}” · sonraki tekrar: $next")
     }
 
     // ---- Kitap kartları ----

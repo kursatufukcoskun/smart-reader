@@ -14,9 +14,14 @@ Future<void> openBook(BuildContext context, String bookId, {String? highlightId}
   var book = app.library.book(bookId);
   if (book == null) return;
   if (book.isRemoteOnly) {
-    messenger.showSnackBar(SnackBar(content: Text('İndiriliyor: ${book.title}…'), duration: const Duration(seconds: 30)));
+    final percent = ValueNotifier<int?>(null);
+    final title = book.title;
+    messenger.showSnackBar(SnackBar(
+        duration: const Duration(minutes: 30), // indirme bitince elle kapatılır
+        content: ValueListenableBuilder<int?>(
+            valueListenable: percent, builder: (_, v, _) => Text('İndiriliyor: $title${v == null ? '…' : ' %$v'}'))) );
     try {
-      await app.sync.downloadBook(bookId);
+      await app.sync.downloadBook(bookId, onProgress: (f) => percent.value = (f * 100).floor().clamp(0, 100));
     } catch (e) {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(SnackBar(content: Text('$e')));
