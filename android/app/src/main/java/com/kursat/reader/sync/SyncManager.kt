@@ -137,12 +137,18 @@ class SyncManager(
     private val knownWords: KnownWordStore,
     private val bookCards: BookCardStore,
     private val journal: JournalStore,
+    private val encounters: EncounterStore,
     /** Bu cihazın insan okunur adı (progress.json `device`). */
     private val deviceLabel: String = android.os.Build.MODEL ?: "Android"
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("reader_sync", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private companion object {
+        /** syncNow içindeki veri dosyası sayısı. */
+        const val DATA_STEPS = 11
+    }
 
     private val _state = MutableStateFlow<SyncState>(
         if (GoogleAuth.isSignedIn.value) SyncState.Idle else SyncState.SignedOut
@@ -159,6 +165,22 @@ class SyncManager(
     /** Büyük dosya aktarımı sürerken gösterilen not ("Yükleniyor: …"). */
     private val _transferNote = MutableStateFlow<String?>(null)
     val transferNote: StateFlow<String?> = _transferNote.asStateFlow()
+
+    /** Süren senkronun/aktarımın yüzdesi; iş yoksa null. */
+    private val _progress = MutableStateFlow<SyncProgress?>(null)
+    val progress: StateFlow<SyncProgress?> = _progress.asStateFlow()
+
+    /** Yalnızca görünen metin değişince yayınla (her veri parçasında arayüzü yeniden çizme). */
+    private fun report(p: SyncProgress) {
+        if (p.text != _progress.value?.text) _progress.value = p
+    }
+
+    /** Ek tur gerekirse (`pendingResync`) yüzde geri gitmez; kitap aktarımı sürüyorsa onun yüzdesi kalır. */
+    private fun dataStep(done: Int) {
+        if (transferring) return
+        val p = SyncProgress.data(done, DATA_STEPS + 1)
+        if (p.fraction > (_progress.value?.fraction ?: -1.0)) report(p)
+    }
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -213,6 +235,7 @@ class SyncManager(
             return@withContext
         }
         busy = true
+        if (!transferring) _progress.value = SyncProgress.data(0, 1)
         _state.value = SyncState.Syncing
         var files: Map<String, String> = emptyMap()
         try {
@@ -222,6 +245,7 @@ class SyncManager(
 
             // 1. highlights.json
             run {
+                dataStep(1)
                 val name = "highlights.json"
                 val (remote, raw) = fetch<ItemsFile<Highlight>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -240,6 +264,7 @@ class SyncManager(
 
             // 2. vocab.json
             run {
+                dataStep(2)
                 val name = "vocab.json"
                 val (remote, raw) = fetch<ItemsFile<VocabEntry>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -258,6 +283,7 @@ class SyncManager(
 
             // 3. bookmarks.json
             run {
+                dataStep(3)
                 val name = "bookmarks.json"
                 val (remote, raw) = fetch<ItemsFile<Bookmark>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -276,6 +302,7 @@ class SyncManager(
 
             // 3a. known-words.json
             run {
+                dataStep(4)
                 val name = "known-words.json"
                 val (remote, raw) = fetch<ItemsFile<KnownWord>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -292,6 +319,7 @@ class SyncManager(
 
             // 3a'. bookcards.json
             run {
+                dataStep(5)
                 val name = "bookcards.json"
                 val (remote, raw) = fetch<ItemsFile<BookCard>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -308,6 +336,7 @@ class SyncManager(
 
             // 3a''. journal.json
             run {
+                dataStep(6)
                 val name = "journal.json"
                 val (remote, raw) = fetch<ItemsFile<JournalEntry>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -322,8 +351,26 @@ class SyncManager(
                 push(ItemsFile(items = items, deleted = del), name, files, raw)
             }
 
+            // 3a'''. encounters.json
+            run {
+                dataStep(7)
+                val name = "encounters.json"
+                val (remote, raw) = fetch<ItemsFile<VocabEncounter>>(name, files)
+                val (items, del) = SyncMerge.items(
+                    local = encounters.items.value,
+                    remote = remote?.items ?: emptyList(),
+                    localDeleted = encounters.deleted,
+                    remoteDeleted = remote?.deleted ?: emptyMap(),
+                    idOf = { it.id },
+                    stampOf = { it.stamp }
+                )
+                withContext(Dispatchers.Main) { encounters.replaceFromSync(items, del) }
+                push(ItemsFile(items = items, deleted = del), name, files, raw)
+            }
+
             // 3b. library.json
             run {
+                dataStep(8)
                 val name = "library.json"
                 val (remote, raw) = fetch<ItemsFile<LibraryEntry>>(name, files)
                 val (items, del) = SyncMerge.items(
@@ -342,6 +389,7 @@ class SyncManager(
 
             // 4. progress.json
             run {
+                dataStep(9)
                 val name = "progress.json"
                 val (remote, raw) = fetch<ProgressFile>(name, files)
                 val merged = (remote?.books ?: emptyMap()).mapKeys { it.key.uppercase() }.toMutableMap()
@@ -385,6 +433,7 @@ class SyncManager(
 
             // 5. reading-log.json
             run {
+                dataStep(10)
                 val name = "reading-log.json"
                 val (remote, raw) = fetch<LogFile>(name, files)
                 val merged = withContext(Dispatchers.Main) {
@@ -396,6 +445,7 @@ class SyncManager(
 
             // 6. settings.json
             run {
+                dataStep(11)
                 val name = "settings.json"
                 val (remote, raw) = fetch<SettingsFile>(name, files)
                 val localStampStr = settings.settingsStamp
@@ -434,8 +484,10 @@ class SyncManager(
             val now = IsoDate.now()
             _lastSync.value = now
             prefs.edit().putString("lastSync", now).apply()
+            if (!transferring) _progress.value = null
             _state.value = SyncState.Idle
         } catch (e: Exception) {
+            if (!transferring) _progress.value = null
             _state.value = SyncState.Error(e.message ?: "Senkron hatası")
             busy = false
             return@withContext
@@ -452,6 +504,7 @@ class SyncManager(
         } finally {
             transferring = false
             _transferNote.value = null
+            _progress.value = null
         }
     }
 
@@ -463,9 +516,14 @@ class SyncManager(
             files[Paths.driveCoverName(id)]?.let { deleteFile(it) }
         }
         // 2) Yerel kitaplar ve kapaklar buluta
-        for (b in library.books.value.filterNot { it.isRemoteOnly }) {
+        val local = library.books.value.filterNot { it.isRemoteOnly }
+        val pending = local.count { files[Paths.driveBookName(it.id, it.kind)] == null }
+        var sent = 0
+        for (b in local) {
             val name = Paths.driveBookName(b.id, b.kind)
             if (files[name] == null) {
+                val index = sent++
+                report(SyncProgress.books(index, pending, 0.0))
                 var tmp: File? = null
                 try {
                     val (file, mime) = when (b.kind) {
@@ -480,7 +538,7 @@ class SyncManager(
                     }
                     if (file.exists()) {
                         _transferNote.value = "Yükleniyor: ${b.title}"
-                        uploadFile(name, null, file, mime)
+                        uploadFile(name, null, file, mime) { report(SyncProgress.books(index, pending, it)) }
                     }
                 } finally {
                     tmp?.delete()
@@ -501,7 +559,7 @@ class SyncManager(
     }
 
     /** Bulutta duran kitabı bu cihaza indirir (kitaba dokununca çağrılır). */
-    suspend fun downloadBook(id: String) = withContext(Dispatchers.IO) {
+    suspend fun downloadBook(id: String, onProgress: ((Double) -> Unit)? = null) = withContext(Dispatchers.IO) {
         val b = library.book(id) ?: return@withContext
         if (!b.isRemoteOnly) return@withContext
         if (!GoogleAuth.isSignedIn.value) throw Exception("Google oturumu kapalı. Ayarlar'dan yeniden bağlanın.")
@@ -510,7 +568,7 @@ class SyncManager(
             ?: throw Exception("Kitap dosyası Drive'da bulunamadı. Diğer cihazın yüklemesini bekleyin.")
         val tmp = File(context.cacheDir, "dl-${UUID.randomUUID()}")
         try {
-            downloadToFile(fid, tmp)
+            downloadToFile(fid, tmp, onProgress)
             library.installDownloaded(b.id, tmp)
         } finally {
             if (tmp.exists() && b.kind == BookKind.epub) tmp.delete()
@@ -529,7 +587,7 @@ class SyncManager(
         }
     }
 
-    private suspend fun downloadToFile(id: String, dest: File) {
+    private suspend fun downloadToFile(id: String, dest: File, onProgress: ((Double) -> Unit)? = null) {
         val token = GoogleAuth.validAccessToken()
         val req = Request.Builder()
             .url("https://www.googleapis.com/drive/v3/files/$id?alt=media")
@@ -539,12 +597,38 @@ class SyncManager(
         bigClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw Exception("Drive HTTP ${resp.code}")
             val body = resp.body ?: throw Exception("Boş yanıt")
-            body.byteStream().use { input -> FileOutputStream(dest).use { out -> input.copyTo(out) } }
+            val total = body.contentLength()
+            body.byteStream().use { input ->
+                FileOutputStream(dest).use { out ->
+                    if (onProgress == null || total <= 0) input.copyTo(out) else copyCounted(input, out, total, onProgress)
+                }
+            }
+        }
+    }
+
+    private fun copyCounted(input: java.io.InputStream, out: java.io.OutputStream, total: Long, onProgress: (Double) -> Unit) {
+        val buf = ByteArray(64 * 1024)
+        var done = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            done += n
+            onProgress(done.toDouble() / total)
+        }
+    }
+
+    /** Diskten akıtılan ve gönderilen oranı bildiren istek gövdesi. */
+    private fun countedBody(file: File, mime: String, onProgress: (Double) -> Unit) = object : okhttp3.RequestBody() {
+        override fun contentType() = mime.toMediaType()
+        override fun contentLength() = file.length()
+        override fun writeTo(sink: okio.BufferedSink) {
+            file.inputStream().use { copyCounted(it, sink.outputStream(), maxOf(1L, file.length()), onProgress) }
         }
     }
 
     /** Devam ettirilebilir (resumable) yükleme; dosya diskten akıtılır. */
-    private suspend fun uploadFile(name: String, existingID: String?, file: File, mime: String) {
+    private suspend fun uploadFile(name: String, existingID: String?, file: File, mime: String, onProgress: ((Double) -> Unit)? = null) {
         val token = GoogleAuth.validAccessToken()
         val startReq = if (existingID != null) {
             Request.Builder()
@@ -564,7 +648,7 @@ class SyncManager(
         }
         val put = Request.Builder()
             .url(location)
-            .put(file.asRequestBody(mime.toMediaType()))
+            .put(if (onProgress == null) file.asRequestBody(mime.toMediaType()) else countedBody(file, mime, onProgress))
             .build()
         bigClient.newCall(put).execute().use { resp ->
             if (!resp.isSuccessful) throw Exception("Drive HTTP ${resp.code}")

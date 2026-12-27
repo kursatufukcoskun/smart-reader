@@ -58,17 +58,28 @@ class DriveClient {
     return utf8.decode(r.bodyBytes);
   }
 
-  Future<void> downloadToFile(String id, File dest) async {
+  Future<void> downloadToFile(String id, File dest, {void Function(double part)? onProgress}) async {
     final req = http.Request('GET', Uri.parse('$_api/files/$id?alt=media'))..headers.addAll(await _headers());
     final client = http.Client();
     try {
       final resp = await client.send(req);
       _check(resp);
       final sink = dest.openWrite();
-      await resp.stream.pipe(sink);
+      final total = resp.contentLength ?? 0;
+      await (onProgress == null || total <= 0 ? resp.stream : _counted(resp.stream, total, onProgress)).pipe(sink);
     } finally {
       client.close();
     }
+  }
+
+  /// Akıştan geçen baytları sayıp oranı (0..1) bildirir.
+  static Stream<List<int>> _counted(Stream<List<int>> s, int total, void Function(double) onProgress) {
+    var sent = 0;
+    return s.map((chunk) {
+      sent += chunk.length;
+      onProgress(sent / total);
+      return chunk;
+    });
   }
 
   Future<void> delete(String id) async {
@@ -95,7 +106,7 @@ class DriveClient {
   }
 
   /// Devam ettirilebilir (resumable) yükleme; dosya diskten akıtılır.
-  Future<void> uploadFile(String name, String? existingId, File file, String mime) async {
+  Future<void> uploadFile(String name, String? existingId, File file, String mime, {void Function(double part)? onProgress}) async {
     final headers = await _headers();
     final startUri = existingId != null
         ? Uri.parse('$_upload/files/$existingId?uploadType=resumable')
@@ -112,7 +123,7 @@ class DriveClient {
       ..headers['Content-Type'] = mime
       ..contentLength = len;
     final done = put.send();
-    unawaited(put.sink.addStream(file.openRead()).then((_) => put.sink.close()));
+    unawaited(put.sink.addStream(onProgress == null || len <= 0 ? file.openRead() : _counted(file.openRead(), len, onProgress)).then((_) => put.sink.close()));
     final resp = await http.Response.fromStream(await done);
     _check(resp);
   }

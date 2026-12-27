@@ -70,5 +70,6 @@ flutter:
   assets:
     - assets/reader_base.js
     - assets/reader_desktop.js
+    - assets/reader_vocab.js
     - assets/relation_map.html
     - assets/fonts/

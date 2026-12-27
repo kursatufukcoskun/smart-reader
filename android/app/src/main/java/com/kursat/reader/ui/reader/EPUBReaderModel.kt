@@ -414,7 +414,7 @@ class EPUBReaderModel(
                 val mjs = modeJS
                 lastAppliedCss = css
                 lastAppliedModeJS = mjs
-                val source = "$BASE_SCRIPT\n${ReaderExtras.EXTRA_JS}\n${ReaderEngagement.ENGAGE_JS}\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
+                val source = "$BASE_SCRIPT\n${ReaderExtras.EXTRA_JS}\n${ReaderEngagement.ENGAGE_JS}\n${com.kursat.reader.model.VocabRecall.VOCAB_JS}\nwindow.__llmSetStyle(${jsString(css)}); $mjs"
                 webView.evaluateJavascript(source) {
                     applyHighlightsToPage()
                     val frag = pendingFragment
@@ -432,6 +432,7 @@ class EPUBReaderModel(
                         webView.evaluateJavascript("window.__llmScrollToHighlight(${jsString(hid)})", null)
                     }
                     applyReadingAids(force = true)
+                    extras.applyVocab()
                     pendingFind?.let { (q, n, before) ->
                         pendingFind = null
                         webView.evaluateJavascript("window.__llmFindShow(${jsString(q)}, $n, ${jsString(before)})", null)
@@ -495,11 +496,13 @@ class EPUBReaderModel(
     fun start() {
         tracker.begin(bookID = _book.value.id, position = _book.value.wordPosition)
         engagement.start()
+        extras.startVocab()
     }
 
     fun stop() {
         tracker.end()
         engagement.stop()
+        extras.stopVocab()
         speech.release()
     }
 
@@ -676,6 +679,7 @@ class EPUBReaderModel(
             webView.evaluateJavascript(script, null)
         }
         applyReadingAids()
+        extras.scheduleVocab()
     }
 
     private val modeJS: String
@@ -698,6 +702,8 @@ class EPUBReaderModel(
                     extras.maybeAutoGloss()
                 }
                 "glossTap" -> extras.onGlossTap(body.optString("word"), body.optString("gloss"), body.optString("paragraph"))
+                "vocabTap" -> extras.onVocabTap(body.optString("id"))
+                "vocabSeen" -> extras.onVocabSeen(body.optString("id"))
                 "selection" -> {
                     _hasSelection.value = body.optBoolean("has", false)
                     tracker.touch()
@@ -3147,6 +3153,7 @@ class EPUBReaderModel(
                 if (mode === 'paged' && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) { turn(dx < 0 ? 1 : -1); return; }
                 if (Math.abs(dx) > 12 || Math.abs(dy) > 12 || Date.now() - s.time > 350) return;
                 if (e.target && e.target.closest && e.target.closest('a, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock')) return;
+                if (window.__llmVocTap && window.__llmVocTap(e.target)) return;
                 var icn = e.target && e.target.closest && e.target.closest('.llm-ic');
                 if (icn) { toggleOrig(icn.closest('.llm-tr')); return; }
                 var pic = e.target && e.target.tagName === 'IMG' ? e.target : null;

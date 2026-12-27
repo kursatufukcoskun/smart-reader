@@ -311,6 +311,53 @@ fun GlossTapSheet(tap: GlossTap, onKnow: () -> Unit, onVocab: () -> Unit, onDism
     }
 }
 
+/** Defterdeki kelimeye okurken rastlanınca: önce hatırlatmayı dener (ilk görülen cümle), sonra anlamı açar. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VocabRecallSheet(
+    entry: com.kursat.reader.model.VocabEntry,
+    seen: String?,
+    interval: (com.kursat.reader.model.ReviewGrade) -> String,
+    onGrade: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var revealed by remember(entry.id) { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(entry.word, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                com.kursat.reader.ui.shared.PronounceButton(entry.word, entry.paragraph)
+            }
+            if (!revealed) Text("Bu kelime defterinde. Hatırlıyor musun?", style = MaterialTheme.typography.bodyMedium)
+            if (entry.snippet.isNotEmpty()) {
+                Text(
+                    com.kursat.reader.ui.shared.highlightWordInContext(entry.snippet, entry.word),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif
+                )
+                Text(entry.bookTitle, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+            if (!revealed) {
+                Button(onClick = { revealed = true }, modifier = Modifier.fillMaxWidth()) { Text("Anlamı göster") }
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f, fill = false)
+                        .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                ) { Text(com.kursat.reader.ui.shared.parseInlineMarkdown(entry.explanation)) }
+                seen?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.material3.OutlinedButton(onClick = { onGrade(false) }, modifier = Modifier.weight(1f)) {
+                        Text("Unuttum · ${interval(com.kursat.reader.model.ReviewGrade.again)}")
+                    }
+                    Button(onClick = { onGrade(true) }, modifier = Modifier.weight(1f)) {
+                        Text("Hatırladım · ${interval(com.kursat.reader.model.ReviewGrade.good)}")
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Kitap kartları
 // ---------------------------------------------------------------------------------------------

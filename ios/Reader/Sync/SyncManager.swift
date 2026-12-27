@@ -110,6 +110,8 @@ final class SyncManager: ObservableObject {
     @Published private(set) var state: State = .signedOut
     /// Büyük dosya aktarımı sürerken gösterilen not ("Yükleniyor: …").
     @Published private(set) var transferNote: String?
+    /// Süren senkronun/aktarımın yüzdesi; iş yoksa nil.
+    @Published private(set) var progress: SyncProgress?
     @Published private(set) var lastSync: Date? = UserDefaults.standard.object(forKey: "lastSync") as? Date
 
     let auth = GoogleAuth()
@@ -120,6 +122,7 @@ final class SyncManager: ObservableObject {
     private var knownWords: KnownWordStore?
     private var bookCards: BookCardStore?
     private var journal: JournalStore?
+    private var encounters: EncounterStore?
     private var tracker: ReadingTracker?
     private var settings: ReaderSettings?
     private var bag = Set<AnyCancellable>()
@@ -152,10 +155,11 @@ final class SyncManager: ObservableObject {
     var deviceLabel: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : (UIDevice.current.userInterfaceIdiom == .mac ? "Mac" : "iPhone") }
 
     func attach(library: LibraryStore, highlights: HighlightStore, vocab: VocabStore, bookmarks: BookmarkStore,
-                knownWords: KnownWordStore, bookCards: BookCardStore, journal: JournalStore,
+                knownWords: KnownWordStore, bookCards: BookCardStore, journal: JournalStore, encounters: EncounterStore,
                 tracker: ReadingTracker, settings: ReaderSettings) {
         guard self.library == nil else { return }
         self.knownWords = knownWords; self.bookCards = bookCards; self.journal = journal
+        self.encounters = encounters
         self.library = library; self.highlights = highlights; self.vocab = vocab; self.bookmarks = bookmarks
         self.tracker = tracker; self.settings = settings
         state = auth.isSignedIn ? .idle : .signedOut
@@ -206,8 +210,9 @@ final class SyncManager: ObservableObject {
         guard auth.isSignedIn, library != nil else { return }
         // Bir senkron sürerken yeni istek gelirse (ör. yeni vurgu) bitince bir tur daha yapılır.
         if busy { pendingResync = true; return }
-        guard let library, let highlights, let vocab, let bookmarks, let knownWords, let bookCards, let journal, let tracker, let settings else { return }
+        guard let library, let highlights, let vocab, let bookmarks, let knownWords, let bookCards, let journal, let encounters, let tracker, let settings else { return }
         busy = true
+        if !transferring { progress = .data(0, of: 1) }
         state = .syncing
         var files: [String: String] = [:]
         let drive = DriveClient(auth: auth)
@@ -216,30 +221,42 @@ final class SyncManager: ObservableObject {
                 pendingResync = false
                 files = try await drive.listFiles()
 
+                dataStep(1)
                 try await syncCollection(name: "highlights.json", files: files, drive: drive,
                                          local: highlights.items, localDeleted: highlights.deleted, stamp: { $0.stamp }) {
                     highlights.replaceFromSync(items: $0, deleted: $1)
                 }
+                dataStep(2)
                 try await syncCollection(name: "vocab.json", files: files, drive: drive,
                                          local: vocab.entries, localDeleted: vocab.deleted, stamp: { $0.stamp }) {
                     vocab.replaceFromSync(entries: $0, deleted: $1)
                 }
+                dataStep(3)
                 try await syncCollection(name: "bookmarks.json", files: files, drive: drive,
                                          local: bookmarks.items, localDeleted: bookmarks.deleted, stamp: { $0.stamp }) {
                     bookmarks.replaceFromSync(items: $0, deleted: $1)
                 }
+                dataStep(4)
                 try await syncKnownWords(files: files, drive: drive, store: knownWords)
+                dataStep(5)
+                try await syncEncounters(files: files, drive: drive, store: encounters)
+                dataStep(6)
                 try await syncCollection(name: "bookcards.json", files: files, drive: drive,
                                          local: bookCards.items, localDeleted: bookCards.deleted, stamp: { $0.stamp }) {
                     bookCards.replaceFromSync(items: $0, deleted: $1)
                 }
+                dataStep(7)
                 try await syncCollection(name: "journal.json", files: files, drive: drive,
                                          local: journal.items, localDeleted: journal.deleted, stamp: { $0.stamp }) {
                     journal.replaceFromSync(items: $0, deleted: $1)
                 }
+                dataStep(8)
                 try await syncLibrary(files: files, drive: drive, library: library)
+                dataStep(9)
                 try await syncProgress(files: files, drive: drive, library: library)
+                dataStep(10)
                 try await syncLog(files: files, drive: drive, tracker: tracker)
+                dataStep(11)
                 try await syncSettings(files: files, drive: drive, settings: settings)
             } while pendingResync
 
@@ -247,8 +264,10 @@ final class SyncManager: ObservableObject {
             UserDefaults.standard.set(lastSync, forKey: "lastSync")
             state = .idle
             busy = false
+            if !transferring { progress = nil }
         } catch {
             busy = false
+            if !transferring { progress = nil }
             if case SyncError.signedOut = error { state = .signedOut } else { state = .error(error.localizedDescription) }
             return
         }
@@ -256,12 +275,29 @@ final class SyncManager: ObservableObject {
         // Büyük dosya aktarımları ayrı çalışır; sürerken vurgu/ilerleme senkronu engellenmez.
         guard !transferring else { return }
         transferring = true
-        defer { transferring = false; transferNote = nil }
+        defer { transferring = false; transferNote = nil; progress = nil }
         do {
             try await syncBookFiles(files: files, drive: drive, library: library)
         } catch {
             if case SyncError.signedOut = error { state = .signedOut } else { state = .error(error.localizedDescription) }
         }
+    }
+
+    // MARK: İlerleme
+
+    /// Veri aşamasındaki dosya sayısı (syncNow içindeki sıra).
+    private static let dataSteps = 11
+
+    /// Yalnızca görünen metin değişince yayınlar (her veri parçasında arayüzü yeniden çizme).
+    private func report(_ p: SyncProgress) {
+        if p.text != progress?.text { progress = p }
+    }
+
+    /// Ek tur gerekirse (`pendingResync`) yüzde geri gitmez; kitap aktarımı sürüyorsa onun yüzdesi kalır.
+    private func dataStep(_ done: Int) {
+        guard !transferring else { return }
+        let p = SyncProgress.data(done, of: Self.dataSteps + 1)
+        if p.fraction > (progress?.fraction ?? -1) { report(p) }
     }
 
     // MARK: Parçalar
@@ -299,6 +335,15 @@ final class SyncManager: ObservableObject {
         try await push(ItemsFile(items: merged.items, deleted: merged.deleted), name: name, files: files, drive: drive, remoteRaw: raw)
     }
 
+    private func syncEncounters(files: [String: String], drive: DriveClient, store: EncounterStore) async throws {
+        let name = "encounters.json"
+        let (remote, raw) = try await fetch(ItemsFile<VocabEncounter>.self, name: name, files: files, drive: drive)
+        let merged = SyncMerge.stringItems(local: store.items, remote: remote?.items ?? [], localDeleted: store.deleted,
+                                           remoteDeleted: remote?.deleted ?? [:], id: { $0.id }, stamp: { $0.stamp })
+        store.replaceFromSync(items: merged.items, deleted: merged.deleted)
+        try await push(ItemsFile(items: merged.items, deleted: merged.deleted), name: name, files: files, drive: drive, remoteRaw: raw)
+    }
+
     private func syncLibrary(files: [String: String], drive: DriveClient, library: LibraryStore) async throws {
         let name = "library.json"
         let (remote, raw) = try await fetch(ItemsFile<LibraryEntry>.self, name: name, files: files, drive: drive)
@@ -320,9 +365,15 @@ final class SyncManager: ObservableObject {
             if let fid = files[Paths.driveCoverName(id)] { try await drive.delete(id: fid) }
         }
         // 2) Yerel kitaplar ve kapaklar buluta
-        for b in library.books where !b.isRemoteOnly {
+        let local = library.books.filter { !$0.isRemoteOnly }
+        let pending = local.filter { files[Paths.driveBookName($0.id, $0.kind)] == nil }.count
+        var sent = 0
+        for b in local {
             let name = Paths.driveBookName(b.id, b.kind)
             if files[name] == nil {
+                let index = sent
+                sent += 1
+                report(.books(index, of: pending, part: 0))
                 transferNote = "Yükleniyor: \(b.title)"
                 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("up-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: tmp) }
@@ -338,7 +389,11 @@ final class SyncManager: ObservableObject {
                     guard FileManager.default.fileExists(atPath: src.path) else { continue }
                     try FileManager.default.copyItem(at: src, to: tmp)
                 }
-                try await drive.uploadFile(name: name, existingID: nil, file: tmp, mime: mime)
+                try await drive.uploadFile(name: name, existingID: nil, file: tmp, mime: mime) { [weak self] f in
+                    // Gecikmiş bildirim, iş bitince silinen yüzdeyi geri getirmesin
+                    guard let self, self.transferring else { return }
+                    self.report(.books(index, of: pending, part: f))
+                }
             }
             if files[Paths.driveCoverName(b.id)] == nil, let c = Paths.cover(for: b),
                let data = try? Data(contentsOf: c) {
@@ -356,13 +411,13 @@ final class SyncManager: ObservableObject {
     }
 
     /// Bulutta duran kitabı bu cihaza indirir (kitaba dokununca çağrılır).
-    func downloadBook(_ id: UUID) async throws {
+    func downloadBook(_ id: UUID, onProgress: (@MainActor (Double) -> Void)? = nil) async throws {
         guard let library, let b = library.book(id), b.isRemoteOnly else { return }
         guard auth.isSignedIn else { throw SyncError.signedOut }
         let drive = DriveClient(auth: auth)
         let files = try await drive.listFiles()
         guard let fid = files[Paths.driveBookName(id, b.kind)] else { throw SyncError.missingBook }
-        let tmp = try await drive.downloadFile(id: fid)
+        let tmp = try await drive.downloadFile(id: fid, onProgress: onProgress)
         try await library.installDownloaded(id, from: tmp)
     }
 

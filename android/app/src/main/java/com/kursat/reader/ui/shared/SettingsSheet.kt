@@ -524,6 +524,11 @@ private fun EngagementSettingsCard(settings: ReaderSettings, state: com.kursat.r
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Sıkılmadan okuma", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             toggle(
+                "Defterdeki kelimeleri metinde göster",
+                "Kelime defterindeki kelimelerin altı silik noktalı çizilir; dokununca hatırlayıp hatırlamadığını sorar (EPUB)",
+                state.vocabRecall
+            ) { v -> settings.update { it.copy(vocabRecall = v) } }
+            toggle(
                 "Zorlanınca öneri göster",
                 "Göz gezdirme, sık geri dönme ya da yavaşlama fark edilince: sadeleştir, özetle, dinle",
                 state.struggleHints

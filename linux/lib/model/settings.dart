@@ -46,6 +46,9 @@ class ReaderSettingsState {
   final int rsvpWpm;
   /// Okurken sıkılmayı önleyen yardımlar.
   final bool struggleHints, preChapterQuestions, stopHints;
+
+  /// Kelime defterindeki kelimelerin metinde altı çizilsin mi (EPUB).
+  final bool vocabRecall;
   /// Ara soru sıklığı (okunan kelime); 0 = kapalı.
   final int checkpointWords;
   final bool learnMode, learnAuto;
@@ -101,6 +104,7 @@ class ReaderSettingsState {
     this.focusMinutes = 25,
     this.breakMinutes = 5,
     this.rsvpWpm = 300,
+    this.vocabRecall = true,
     this.struggleHints = true,
     this.preChapterQuestions = true,
     this.stopHints = true,
@@ -163,6 +167,7 @@ class ReaderSettingsState {
     int? focusMinutes,
     int? breakMinutes,
     int? rsvpWpm,
+    bool? vocabRecall,
     bool? struggleHints,
     bool? preChapterQuestions,
     bool? stopHints,
@@ -221,6 +226,7 @@ class ReaderSettingsState {
         focusMinutes: focusMinutes ?? this.focusMinutes,
         breakMinutes: breakMinutes ?? this.breakMinutes,
         rsvpWpm: rsvpWpm ?? this.rsvpWpm,
+        vocabRecall: vocabRecall ?? this.vocabRecall,
         struggleHints: struggleHints ?? this.struggleHints,
         preChapterQuestions: preChapterQuestions ?? this.preChapterQuestions,
         stopHints: stopHints ?? this.stopHints,
@@ -288,6 +294,7 @@ class ReaderSettingsState {
         'focusMinutes': focusMinutes,
         'breakMinutes': breakMinutes,
         'rsvpWpm': rsvpWpm,
+        'vocabRecall': vocabRecall,
         'struggleHints': struggleHints,
         'preChapterQuestions': preChapterQuestions,
         'stopHints': stopHints,
@@ -353,6 +360,7 @@ class ReaderSettingsState {
       focusMinutes: (j['focusMinutes'] as num?)?.toInt() ?? d.focusMinutes,
       breakMinutes: (j['breakMinutes'] as num?)?.toInt() ?? d.breakMinutes,
       rsvpWpm: (j['rsvpWpm'] as num?)?.toInt() ?? d.rsvpWpm,
+      vocabRecall: j['vocabRecall'] as bool? ?? d.vocabRecall,
       struggleHints: j['struggleHints'] as bool? ?? d.struggleHints,
       preChapterQuestions: j['preChapterQuestions'] as bool? ?? d.preChapterQuestions,
       stopHints: j['stopHints'] as bool? ?? d.stopHints,
@@ -488,6 +496,7 @@ ruby.llm-ruby { ruby-position: over; }
 ruby.llm-ruby rt { font-size: 0.5em !important; color: ${t.translationHex} !important; font-weight: 400 !important;
                    font-family: sans-serif !important; line-height: 1 !important; letter-spacing: 0 !important; }
 .llm-gl-hide rt.llm-rt { display: none !important; }
+body .llm-voc { text-decoration: underline dotted rgba(128,128,128,0.75); text-decoration-thickness: 1.5px; text-underline-offset: 4px; cursor: pointer; }
 body .llm-anchor { background-color: rgba(255,120,0,0.45) !important; border-radius: 3px; }
 body .llm-find { background-color: rgba(255,120,0,0.55) !important; border-radius: 3px; }
 body .llm-hl[data-style="underline"], body .llm-hl[data-style="wavy"] { background-color: transparent !important; text-decoration-thickness: 2px; text-underline-offset: 3px; border-radius: 0; }

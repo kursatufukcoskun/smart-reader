@@ -24,6 +24,7 @@ import '../model/reading_tracker.dart';
 import '../model/secrets.dart';
 import '../model/settings.dart';
 import '../model/vocab.dart';
+import '../model/vocab_recall.dart';
 import '../speech/gemini_tts.dart';
 import '../speech/speech_controller.dart';
 import '../sync/google_auth.dart';
@@ -50,12 +51,13 @@ class AppState {
   final KnownWordStore knownWords;
   final BookCardStore bookCards;
   final JournalStore journal;
+  final EncounterStore encounters;
   final HighlightReviewStore hlReviews;
   String deviceLabel;
   final RecommendationStore recs;
 
   AppState._(this.dir, this.secrets, this.settings, this.library, this.highlights, this.bookmarks, this.vocab, this.tracker, this.auth,
-      this.sync, this.llm, this.aiUsage, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.journal, this.hlReviews, this.recs, this.deviceLabel);
+      this.sync, this.llm, this.aiUsage, this.cache, this.deviceID, this.geminiTts, this.focus, this.knownWords, this.bookCards, this.journal, this.encounters, this.hlReviews, this.recs, this.deviceLabel);
 
   Future<void> setDeviceLabel(String v) async {
     deviceLabel = v.trim().isEmpty ? 'Linux' : v.trim();
@@ -86,7 +88,8 @@ class AppState {
     final knownWords = KnownWordStore(dir);
     final bookCards = BookCardStore(dir);
     final journal = JournalStore(dir);
-    await Future.wait([settings.load(), library.load(), highlights.load(), bookmarks.load(), vocab.load(), tracker.load(), knownWords.load(), bookCards.load(), journal.load()]);
+    final encounters = EncounterStore(dir);
+    await Future.wait([settings.load(), library.load(), highlights.load(), bookmarks.load(), vocab.load(), tracker.load(), knownWords.load(), bookCards.load(), journal.load(), encounters.load()]);
     final auth = GoogleAuth(secrets);
     final sync = SyncManager(
       auth: auth,
@@ -96,6 +99,7 @@ class AppState {
       knownWords: knownWords,
       bookCards: bookCards,
       journal: journal,
+      encounters: encounters,
       bookmarks: bookmarks,
       tracker: tracker,
       settings: settings,
@@ -104,7 +108,7 @@ class AppState {
     );
     final aiUsage = AiUsageStore(dir);
     final app = AppState._(dir, secrets, settings, library, highlights, bookmarks, vocab, tracker, auth, sync, LLMClient(secrets, usage: aiUsage), aiUsage,
-        ResponseCache(dir), device, GeminiTts(secrets, dir), FocusController(dir, tracker, highlights), knownWords, bookCards, journal, HighlightReviewStore(dir), RecommendationStore(dir), label.isEmpty ? 'Linux' : label);
+        ResponseCache(dir), device, GeminiTts(secrets, dir), FocusController(dir, tracker, highlights), knownWords, bookCards, journal, encounters, HighlightReviewStore(dir), RecommendationStore(dir), label.isEmpty ? 'Linux' : label);
     await Future.wait([app.aiUsage.load(), app.focus.load(), app.hlReviews.load(), app.recs.load()]);
     vocab.onMastered = (e) {
       final sample = '${e.paragraph} ${e.word}';

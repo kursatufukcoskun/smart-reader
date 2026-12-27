@@ -11,6 +11,8 @@ import '../../model/engagement.dart';
 import '../../model/enums.dart';
 import '../../model/reading_tracker.dart';
 import '../../model/settings.dart';
+import '../../model/vocab.dart';
+import '../../model/vocab_recall.dart';
 import '../../reader/epub_reader_model.dart';
 import '../ai/ai_panel.dart';
 import '../ai/chat_view.dart';
@@ -21,7 +23,9 @@ import '../shared/book_tools.dart';
 import '../../model/focus.dart';
 import '../shared/focus_ui.dart';
 import 'rsvp_overlay.dart';
+import '../shared/markdown_text.dart';
 import '../shared/position_conflict.dart';
+import '../shared/pronounce.dart';
 import '../shared/speech_bar.dart';
 import 'reader_panels.dart';
 
@@ -317,9 +321,10 @@ class _ReaderPageState extends State<ReaderPage> {
                 right: 0,
                 child: Center(child: Material(color: Colors.black87, borderRadius: BorderRadius.circular(20), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(model.toast!, style: const TextStyle(color: Colors.white))))),
               ),
-            if (model.checkpoint != null && !model.rsvpOpen && model.glossTap == null)
+            if (model.checkpoint != null && !model.rsvpOpen && model.glossTap == null && model.vocabHit == null)
               Positioned(right: 16, bottom: 70, child: _checkpointCard(model.checkpoint!)),
             if (model.glossTap != null) Positioned(left: 24, right: 24, bottom: 70, child: Center(child: _glossCard(model.glossTap!))),
+            if (model.vocabHit != null) Positioned(left: 24, right: 24, bottom: 70, child: Center(child: _vocabCard(model.vocabHit!))),
             if (model.pendingCodeConvert != null)
               Positioned(
                 left: 24,
@@ -643,6 +648,62 @@ class _ReaderPageState extends State<ReaderPage> {
                     if (q.revealed) TextButton(onPressed: model.dismissCheckpoint, child: const Text('Devam')),
                   ]),
                 ]),
+        ),
+      ),
+    );
+  }
+
+  /// Önce hatırlatmayı dener (ilk görülen cümle), sonra anlamı açar ve cevabı tekrar olarak işler.
+  Widget _vocabCard(VocabEntry e) {
+    final theme = Theme.of(context);
+    final vocab = context.read<VocabStore>();
+    final seen = context.read<EncounterStore>().summary(e.id);
+    Widget grade(String t, ReviewGrade g, bool ok, {required bool filled}) {
+      final child = Text('$t · ${vocab.previewInterval(e, g)}');
+      void onTap() => model.gradeVocab(ok);
+      return filled ? FilledButton(onPressed: onTap, child: child) : OutlinedButton(style: OutlinedButton.styleFrom(foregroundColor: theme.colorScheme.onSurface), onPressed: onTap, child: child);
+    }
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: Material(
+        elevation: 8,
+        borderRadius: BorderRadius.circular(14),
+        color: theme.colorScheme.surfaceContainerHigh,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                child: Row(children: [
+                  Flexible(child: Text(e.word, style: theme.textTheme.titleLarge)),
+                  PronounceButton(e.word, e.paragraph),
+                ]),
+              ),
+              IconButton(tooltip: 'Kapat', visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 18), onPressed: model.dismissVocab),
+            ]),
+            if (!model.vocabRevealed) Text('Bu kelime defterinde. Hatırlıyor musun?', style: theme.textTheme.bodyMedium),
+            if (e.snippet.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              highlightedWordInContext(e.snippet, e.word, theme.textTheme.bodyMedium!.copyWith(fontFamily: 'serif')),
+              Text(e.bookTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall),
+            ],
+            if (model.vocabRevealed) ...[
+              const Divider(height: 20),
+              ConstrainedBox(constraints: const BoxConstraints(maxHeight: 220), child: SingleChildScrollView(child: MarkdownText(e.explanation))),
+              if (seen != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(seen, style: theme.textTheme.labelSmall)),
+            ],
+            const SizedBox(height: 10),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              if (!model.vocabRevealed)
+                FilledButton(onPressed: model.revealVocab, child: const Text('Anlamı göster'))
+              else ...[
+                grade('Unuttum', ReviewGrade.again, false, filled: false),
+                const SizedBox(width: 8),
+                grade('Hatırladım', ReviewGrade.good, true, filled: true),
+              ],
+            ]),
+          ]),
         ),
       ),
     );

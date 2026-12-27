@@ -229,7 +229,7 @@ class _LibraryViewState extends State<LibraryView> {
               ),
             ),
             if (lib.books.isEmpty)
-              const SliverFillRemaining(hasScrollBody: false, child: Center(child: Text('Kitaplık boş. “Kitap ekle” ile EPUB ya da PDF ekle.')))
+              const SliverFillRemaining(hasScrollBody: false, child: Center(child: Text('Kitaplık boş. EPUB ya da PDF dosyalarını buraya sürükle ya da “Kitap ekle”ye bas.')))
             else if (books.isEmpty)
               const SliverFillRemaining(hasScrollBody: false, child: Center(child: Text('Eşleşen kitap yok')))
             else if (_bySeries)

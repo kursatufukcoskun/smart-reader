@@ -1329,6 +1329,7 @@
                 if (mode === 'paged' && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) { turn(dx < 0 ? 1 : -1); return; }
                 if (Math.abs(dx) > 12 || Math.abs(dy) > 12 || Date.now() - s.time > 350) return;
                 if (e.target && e.target.closest && e.target.closest('a, .llm-code-bar, .llm-tbl-pin, #llm-pin-dock')) return;
+                if (window.__llmVocTap && window.__llmVocTap(e.target)) return;
                 var icn = e.target && e.target.closest && e.target.closest('.llm-ic');
                 if (icn) { toggleOrig(icn.closest('.llm-tr')); return; }
                 var pic = e.target && e.target.tagName === 'IMG' ? e.target : null;

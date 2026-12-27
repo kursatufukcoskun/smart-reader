@@ -28,12 +28,14 @@ import com.kursat.reader.sync.SyncManager
 @Composable
 fun CloudDownloadScreen(book: Book, sync: SyncManager, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
+    var part by remember { mutableStateOf<Float?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(book.id, attempt) {
         error = null
+        part = null
         try {
-            sync.downloadBook(book.id)
+            sync.downloadBook(book.id) { part = it.toFloat() }
         } catch (e: Exception) {
             error = e.message ?: "İndirilemedi"
         }
@@ -49,8 +51,12 @@ fun CloudDownloadScreen(book: Book, sync: SyncManager, onBack: () -> Unit) {
                 Button(onClick = { attempt++ }) { Text("Tekrar dene") }
                 TextButton(onClick = onBack) { Text("Geri dön") }
             } else {
-                CircularProgressIndicator()
-                Text("“${book.title}” Drive'dan indiriliyor…", textAlign = TextAlign.Center)
+                val p = part
+                if (p == null) CircularProgressIndicator() else CircularProgressIndicator(progress = { p })
+                Text(
+                    "“${book.title}” Drive'dan indiriliyor…" + if (p == null) "" else " %${(p * 100).toInt().coerceIn(0, 100)}",
+                    textAlign = TextAlign.Center
+                )
                 TextButton(onClick = onBack) { Text("Vazgeç") }
             }
         }

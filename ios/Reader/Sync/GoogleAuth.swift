@@ -235,14 +235,14 @@ struct DriveClient {
     }
 
     /// Dosyayı diske indirir ve geçici yolunu verir (çağıran taşır/siler).
-    func downloadFile(id: String) async throws -> URL {
+    func downloadFile(id: String, onProgress: (@MainActor (Double) -> Void)? = nil) async throws -> URL {
         let url = URL(string: "https://www.googleapis.com/drive/v3/files/\(id)?alt=media")!
         for attempt in 0..<2 {
             let token = try await auth.validAccessToken(forceRefresh: attempt == 1)
             var r = URLRequest(url: url)
             r.timeoutInterval = 600
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (tmp, resp) = try await URLSession.shared.download(for: r)
+            let (tmp, resp) = try await URLSession.shared.download(for: r, delegate: onProgress.map { TransferProgress($0) })
             guard let http = resp as? HTTPURLResponse else { throw SyncError.badResponse }
             if http.statusCode == 401 && attempt == 0 { continue }
             guard (200..<300).contains(http.statusCode) else {
@@ -256,7 +256,8 @@ struct DriveClient {
     }
 
     /// Devam ettirilebilir (resumable) yükleme; dosya diskten akıtılır.
-    func uploadFile(name: String, existingID: String?, file: URL, mime: String) async throws {
+    func uploadFile(name: String, existingID: String?, file: URL, mime: String,
+                    onProgress: (@MainActor (Double) -> Void)? = nil) async throws {
         let start: URL
         var meta = Data("{}".utf8)
         let method: String
@@ -282,7 +283,7 @@ struct DriveClient {
         put.httpMethod = "PUT"
         put.timeoutInterval = 900
         put.setValue(mime, forHTTPHeaderField: "Content-Type")
-        let (data, r2) = try await URLSession.shared.upload(for: put, fromFile: file)
+        let (data, r2) = try await URLSession.shared.upload(for: put, fromFile: file, delegate: onProgress.map { TransferProgress($0) })
         guard let http = r2 as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw SyncError.http((r2 as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data.prefix(200), as: UTF8.self))
         }

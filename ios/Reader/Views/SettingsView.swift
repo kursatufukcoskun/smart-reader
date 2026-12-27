@@ -197,6 +197,13 @@ struct EngagementSettingsSection: View {
 
     var body: some View {
         Section {
+            Toggle(isOn: $settings.vocabRecall) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Defterdeki kelimeleri metinde göster")
+                    Text("Kelime defterindeki kelimelerin altı silik noktalı çizilir; dokununca hatırlayıp hatırlamadığını sorar (EPUB)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Toggle(isOn: $settings.struggleHints) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Zorlanınca öneri göster")

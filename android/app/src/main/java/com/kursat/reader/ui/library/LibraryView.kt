@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.activity.result.IntentSenderRequest
 import com.kursat.reader.model.Book
 import com.kursat.reader.model.BookmarkStore
@@ -156,6 +157,7 @@ fun LibraryView(
 ) {
     val books by library.books.collectAsState()
     val syncState by sync.state.collectAsState()
+    val syncProgress by sync.progress.collectAsState()
     val lastSync by sync.lastSync.collectAsState()
     val isSignedIn by GoogleAuth.isSignedIn.collectAsState()
     val userEmail by GoogleAuth.userEmail.collectAsState()
@@ -256,7 +258,13 @@ fun LibraryView(
                             }
                         }
                     ) {
-                        when (syncState) {
+                        val pr = syncProgress
+                        if (pr != null) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(progress = { pr.fraction.toFloat() }, modifier = Modifier.size(34.dp), strokeWidth = 2.5.dp)
+                                Text("%${pr.percent}", fontSize = 10.sp, maxLines = 1)
+                            }
+                        } else when (syncState) {
                             SyncState.Syncing -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             SyncState.Idle -> Icon(Icons.Default.CloudDone, contentDescription = "Senkron", tint = Color(0xFF34C759))
                             is SyncState.Error -> Icon(Icons.Default.CloudOff, contentDescription = "Senkron hatası", tint = MaterialTheme.colorScheme.error)
@@ -730,7 +738,7 @@ fun LibraryView(
                     ) {
                         Text("Durum")
                         when (val st = syncState) {
-                            SyncState.Syncing -> Text("Senkronlanıyor…", color = MaterialTheme.colorScheme.primary)
+                            SyncState.Syncing -> Text(syncProgress?.text ?: "Senkronlanıyor…", color = MaterialTheme.colorScheme.primary)
                             is SyncState.Error -> Text(st.message, color = MaterialTheme.colorScheme.error)
                             else -> Text(
                                 if (!userEmail.isNullOrBlank()) "Bağlı ($userEmail)" else "Bağlı",
@@ -738,6 +746,10 @@ fun LibraryView(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                    }
+                    syncProgress?.let { pr ->
+                        androidx.compose.material3.LinearProgressIndicator(progress = { pr.fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
+                        if (syncState != SyncState.Syncing) Text(pr.text, style = MaterialTheme.typography.bodySmall)
                     }
                     val transferNote by sync.transferNote.collectAsState()
                     transferNote?.let {

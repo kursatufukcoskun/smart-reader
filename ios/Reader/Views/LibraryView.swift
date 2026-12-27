@@ -40,6 +40,7 @@ struct LibraryView: View {
     @EnvironmentObject var knownWords: KnownWordStore
     @EnvironmentObject var bookCards: BookCardStore
     @EnvironmentObject var journal: JournalStore
+    @EnvironmentObject var encounters: EncounterStore
     @EnvironmentObject var tracker: ReadingTracker
     @EnvironmentObject var sync: SyncManager
     @State private var path = NavigationPath()
@@ -199,7 +200,7 @@ struct LibraryView: View {
                 path.append(id)
             }
             .onAppear {
-                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, knownWords: knownWords, bookCards: bookCards, journal: journal, tracker: tracker, settings: settings)
+                sync.attach(library: library, highlights: highlights, vocab: vocab, bookmarks: bookmarks, knownWords: knownWords, bookCards: bookCards, journal: journal, encounters: encounters, tracker: tracker, settings: settings)
                 sync.syncSoon()
                 WidgetBridge.update(library: library, tracker: tracker, settings: settings)
             }
@@ -493,6 +494,7 @@ struct CloudDownloadView: View {
     let book: Book
     @EnvironmentObject var sync: SyncManager
     @State private var error: String?
+    @State private var part: Double?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -501,7 +503,11 @@ struct CloudDownloadView: View {
                 Text(error).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 Button("Tekrar dene") { Task { await load() } }.buttonStyle(.borderedProminent)
             } else {
-                ProgressView().controlSize(.large)
+                if let part {
+                    ProgressView(value: part) { Text(verbatim: "%\(Int(part * 100))").monospacedDigit() }.frame(maxWidth: 280)
+                } else {
+                    ProgressView().controlSize(.large)
+                }
                 Text("“\(book.title)” Drive'dan indiriliyor…").foregroundStyle(.secondary)
             }
         }
@@ -512,7 +518,8 @@ struct CloudDownloadView: View {
 
     private func load() async {
         error = nil
-        do { try await sync.downloadBook(book.id) }
+        part = nil
+        do { try await sync.downloadBook(book.id) { part = min(1, max(0, $0)) } }
         catch { self.error = error.localizedDescription }
     }
 }

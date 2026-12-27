@@ -69,6 +69,7 @@ class ReaderApplication : Application() {
     lateinit var knownWords: com.kursat.reader.model.KnownWordStore
     lateinit var bookCards: com.kursat.reader.model.BookCardStore
     lateinit var journal: com.kursat.reader.model.JournalStore
+    lateinit var encounters: com.kursat.reader.model.EncounterStore
     lateinit var focus: com.kursat.reader.model.FocusController
     lateinit var sync: SyncManager
 
@@ -87,6 +88,7 @@ class ReaderApplication : Application() {
         knownWords = com.kursat.reader.model.KnownWordStore()
         bookCards = com.kursat.reader.model.BookCardStore()
         journal = com.kursat.reader.model.JournalStore()
+        encounters = com.kursat.reader.model.EncounterStore()
         focus = com.kursat.reader.model.FocusController(tracker, highlights)
         vocab.onMastered = { e ->
             val sample = (e.paragraph + " " + e.word).take(600)
@@ -103,7 +105,8 @@ class ReaderApplication : Application() {
             settings = settings,
             knownWords = knownWords,
             bookCards = bookCards,
-            journal = journal
+            journal = journal,
+            encounters = encounters
         )
         NotificationScheduler.refresh(this, settings, tracker, vocab)
         WidgetBridge.push(this, library, tracker, settings)

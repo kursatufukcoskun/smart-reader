@@ -229,6 +229,7 @@ fun EPUBReaderView(
     val pacerWpm by model.pacerWpm.collectAsState()
     val pacerFromTracker by model.pacerFromTracker.collectAsState()
     val glossTap by model.extras.glossTap.collectAsState()
+    val vocabHit by model.extras.vocabHit.collectAsState()
     val pendingCodeConvert by model.pendingCodeConvert.collectAsState()
     val cardsOpen by model.extras.cardsOpen.collectAsState()
     val cardsFocus by model.extras.cardsFocus.collectAsState()
@@ -900,6 +901,15 @@ fun EPUBReaderView(
                 onClose = { model.extras.closeRsvp(it) }
             )
         }
+    }
+    vocabHit?.let { e ->
+        VocabRecallSheet(
+            entry = e,
+            seen = appCtx.encounters.summary(e.id),
+            interval = { g -> vocab.previewInterval(e, g) },
+            onGrade = { ok -> model.extras.gradeVocab(e, ok) },
+            onDismiss = { model.extras.vocabHit.value = null }
+        )
     }
     glossTap?.let { t ->
         GlossTapSheet(
