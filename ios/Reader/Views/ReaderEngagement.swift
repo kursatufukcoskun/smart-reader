@@ -349,7 +349,7 @@ struct EngagementOverlays: View {
                 }
                 if engagement.preChapterOffer != nil {
                     bar("Bu bölüme başlarken: aklında tutman için 3 soru", onDismiss: { engagement.dismissPreChapter() }) {
-                        Button("Göster", action: { engagement.showPreChapter() })
+                        Button("Soruları göster", action: { engagement.showPreChapter() })
                     }
                 }
                 Spacer()
@@ -375,15 +375,23 @@ struct EngagementOverlays: View {
     }
 
     private func bar<A: View>(_ text: String, onDismiss: @escaping () -> Void, @ViewBuilder actions: () -> A) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 Text(text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: onDismiss) { Image(systemName: "xmark").font(.footnote.weight(.semibold)) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold))
+                        .frame(width: 28, height: 24, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Kapat")
             }
-            HStack(spacing: 14) { actions() }
+            // Eylemler solda ve dolgulu: sağ üstteki çarpıyla karışmasın.
+            HStack(spacing: 8) { actions() }
                 .font(.subheadline.weight(.semibold))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
