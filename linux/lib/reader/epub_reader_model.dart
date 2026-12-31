@@ -35,6 +35,7 @@ import '../core/language_detect.dart';
 import '../model/library_store.dart';
 import '../model/vocab.dart';
 import '../speech/speech_controller.dart';
+import 'ink_images.dart';
 
 String jsString(String s) => jsonEncode(s);
 
@@ -143,6 +144,7 @@ class EpubReaderModel extends ChangeNotifier {
   bool pacerFromTracker = false;
   int pacerWpm = 220;
   Completer<void>? _loadWaiter;
+  final InkImages _inkImages = InkImages();
   final Map<int, String> _chapterTexts = {};
   Map<int, int> chapterDensity = {};
   bool _densityLoaded = false;
@@ -303,6 +305,7 @@ class EpubReaderModel extends ChangeNotifier {
     }
     _applyReadingAids(force: true);
     _applyVocab();
+    _markInkImages();
     final find = _pendingFind;
     if (find != null) {
       _pendingFind = null;
@@ -312,6 +315,15 @@ class EpubReaderModel extends ChangeNotifier {
     _maybeOfferPreChapter();
     _loadWaiter?.complete();
     _loadWaiter = null;
+  }
+
+  /// Resim formülleri işaretler; CSS onları temanın rengine uydurur.
+  Future<void> _markInkImages() async {
+    final chapter = chapterIndex;
+    final srcs = await _inkImages.find(pkg.spine[chapter].file);
+    if (srcs.isEmpty || chapter != chapterIndex) return;
+    js('(function(s){document.querySelectorAll("img").forEach(function(i){'
+        'if(s.indexOf(i.getAttribute("src"))>=0 && !i.closest("figure")) i.classList.add("llm-ink");});})(${jsonEncode(srcs)})');
   }
 
   void _onSettings() {

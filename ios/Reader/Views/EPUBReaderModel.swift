@@ -446,6 +446,20 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         return "window.__llmSetMode(\(paged), \(settings.edgeTap), \(smooth), \(settings.margin), \(settings.columns == .double ? 2 : 1)); window.__llmSetLayout(\(jsString(settings.translationLayout.rawValue)));"
     }
 
+    /// Resim formülleri işaretler; CSS onları temanın rengine uydurur.
+    private func markInkImages() {
+        let chapter = chapterIndex
+        let url = package.spine[chapter].url
+        Task { @MainActor [weak self] in
+            let srcs = await Task.detached { InkImages.find(chapter: url) }.value
+            guard let self, !srcs.isEmpty, chapter == self.chapterIndex,
+                  let data = try? JSONEncoder().encode(srcs) else { return }
+            let list = String(decoding: data, as: UTF8.self)
+            _ = try? await self.webView.evaluateJavaScript(
+                "(function(s){document.querySelectorAll('img').forEach(function(i){if(s.indexOf(i.getAttribute('src'))>=0 && !i.closest('figure')) i.classList.add('llm-ink');});})(\(list)); true")
+        }
+    }
+
     // MARK: - WKNavigationDelegate / mesajlar
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -461,6 +475,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, WKNavigationDelegate, W
         }
         applyReadingAids(force: true)
         applyVocab(delay: 0)
+        markInkImages()
         if let f = pendingFind {
             pendingFind = nil
             webView.evaluateJavaScript("window.__llmFindShow(\(jsString(f.query)), \(f.occurrence), \(jsString(f.before)))", completionHandler: nil)

@@ -24,6 +24,7 @@ import com.kursat.reader.ai.LLMClient
 import com.kursat.reader.ai.Prompts
 import com.kursat.reader.ai.ResponseCache
 import com.kursat.reader.epub.EPUBPackage
+import com.kursat.reader.epub.InkImages
 import com.kursat.reader.epub.TOCEntry
 import com.kursat.reader.model.Book
 import com.kursat.reader.model.Bookmark
@@ -268,6 +269,7 @@ class EPUBReaderModel(
     private val _book = MutableStateFlow(initialBook)
     val book: StateFlow<Book> = _book.asStateFlow()
 
+    private val inkImages = InkImages()
     private val _chapterIndex = MutableStateFlow(max(0, min(initialBook.position, pkg.spine.size - 1)))
     val chapterIndex: StateFlow<Int> = _chapterIndex.asStateFlow()
 
@@ -385,6 +387,21 @@ class EPUBReaderModel(
     val bookWordsLeft: Double
         get() = max(0.0, _book.value.totalWords.toDouble() - _book.value.wordPosition)
 
+    /** Resim formülleri işaretler; CSS onları temanın rengine uydurur. */
+    private fun markInkImages() {
+        val chapter = _chapterIndex.value
+        scope.launch {
+            val srcs = withContext(Dispatchers.IO) { inkImages.find(pkg.spine[chapter].file) }
+            if (srcs.isEmpty() || chapter != _chapterIndex.value) return@launch
+            val list = srcs.joinToString(",", "[", "]") { jsString(it) }
+            webView.evaluateJavascript(
+                "(function(s){document.querySelectorAll(\"img\").forEach(function(i){" +
+                    "if(s.indexOf(i.getAttribute(\"src\"))>=0 && !i.closest(\"figure\")) i.classList.add(\"llm-ink\");});})($list)",
+                null
+            )
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun setupWebView() {
         webView.settings.apply {
@@ -433,6 +450,7 @@ class EPUBReaderModel(
                     }
                     applyReadingAids(force = true)
                     extras.applyVocab()
+                    markInkImages()
                     pendingFind?.let { (q, n, before) ->
                         pendingFind = null
                         webView.evaluateJavascript("window.__llmFindShow(${jsString(q)}, $n, ${jsString(before)})", null)
