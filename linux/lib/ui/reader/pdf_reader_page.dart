@@ -71,6 +71,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   ui.Image? _splitRefImg;
   int _splitRefImgPage = -1;
   final _searchController = TextEditingController();
+  bool _routeCurrent = true;
   bool _ready = false;
 
   Book get book => app.library.book(widget.bookId)!;
@@ -78,6 +79,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     final b = book;
     page = (b.position + 1).clamp(1, math.max(1, b.pagesTotal ?? 1));
     chat = ChatModel(app.settings, app.llm, b.title)
@@ -99,6 +101,12 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
+  @override
   void dispose() {
     _toastTimer?.cancel();
     _snippetTimer?.cancel();
@@ -115,7 +123,43 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     ai.dispose();
     chat.dispose();
     _searchController.dispose();
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     super.dispose();
+  }
+
+  bool _isEditingText() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _onHardwareKey(KeyEvent e) {
+    if (!mounted || !_ready || !_routeCurrent || e is KeyUpEvent) return false;
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return false;
+    }
+    if (_isEditingText()) return false;
+    final k = e.logicalKey;
+    final total = book.pagesTotal ?? 0;
+    if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) {
+      if (_columnMode) {
+        _stepColumn(1);
+      } else if (total == 0 || page < total) {
+        controller.goToPage(pageNumber: page + 1);
+      }
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) {
+      if (_columnMode) {
+        _stepColumn(-1);
+      } else if (page > 1) {
+        controller.goToPage(pageNumber: page - 1);
+      }
+      return true;
+    }
+    return false;
   }
 
   void _onAi() {
@@ -520,30 +564,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     final theme = app.settings.state.theme;
     final width = MediaQuery.sizeOf(context).width;
     final total = b.pagesTotal ?? 0;
-    return Focus(
-      autofocus: true,
-      onKeyEvent: (_, e) {
-        if (e is KeyUpEvent || !_ready) return KeyEventResult.ignored;
-        final k = e.logicalKey;
-        if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) {
-          if (_columnMode) {
-            _stepColumn(1);
-          } else if (total == 0 || page < total) {
-            controller.goToPage(pageNumber: page + 1);
-          }
-          return KeyEventResult.handled;
-        }
-        if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) {
-          if (_columnMode) {
-            _stepColumn(-1);
-          } else if (page > 1) {
-            controller.goToPage(pageNumber: page - 1);
-          }
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-      child: Scaffold(
+    return Scaffold(
       appBar: AppBar(
         title: Text(b.title, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
         actions: [
@@ -660,7 +681,6 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
           Expanded(child: Text('Sayfa $page / $total  ·  %${(b.progress * 100).round()}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12))),
           IconButton(icon: const Icon(Icons.chevron_right), onPressed: _ready && (total == 0 || page < total) ? () => controller.goToPage(pageNumber: page + 1) : null),
         ]),
-      ),
       ),
     );
   }

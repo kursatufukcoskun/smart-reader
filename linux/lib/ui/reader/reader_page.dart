@@ -43,6 +43,8 @@ class ReaderPage extends StatefulWidget {
 class _ReaderPageState extends State<ReaderPage> {
   late final EpubReaderModel model = EpubReaderModel(context.read<AppState>(), widget.bookId);
   SidePanel panel = SidePanel.none;
+  bool _routeCurrent = true;
+  bool _paragraphFocus = false;
   bool _splitRefOpen = false;
   int _splitRefChapter = 0;
   String _splitRefText = '';
@@ -65,6 +67,7 @@ class _ReaderPageState extends State<ReaderPage> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     model.addListener(_onModel);
     model.init().then((_) {
       final id = widget.jumpToHighlightId;
@@ -74,10 +77,60 @@ class _ReaderPageState extends State<ReaderPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     model.removeListener(_onModel);
     model.dispose();
     super.dispose();
+  }
+
+  bool _isEditingText() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _onHardwareKey(KeyEvent e) {
+    if (!mounted || !model.ready || e is KeyUpEvent) return false;
+    if (!_routeCurrent || model.editing != null || model.rsvpOpen) return false;
+    if (_isEditingText()) return false;
+    final ctrl = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    final alt = HardwareKeyboard.instance.isAltPressed;
+    final k = e.logicalKey;
+    if (ctrl && !alt && k == LogicalKeyboardKey.keyC && model.hasSelection) {
+      model.evalString('window.getSelection().toString()').then((t) {
+        if (t != null && t.isNotEmpty) Clipboard.setData(ClipboardData(text: t));
+      });
+      return true;
+    }
+    if (ctrl || alt) return false;
+    if (k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.pageDown ||
+        (k == LogicalKeyboardKey.space && !HardwareKeyboard.instance.isShiftPressed)) {
+      model.js('window.__llmTurn(1)');
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.pageUp ||
+        (k == LogicalKeyboardKey.space && HardwareKeyboard.instance.isShiftPressed)) {
+      model.js('window.__llmTurn(-1)');
+      return true;
+    }
+    if (_paragraphFocus && k == LogicalKeyboardKey.arrowDown) {
+      model.stepParagraph(1);
+      return true;
+    }
+    if (_paragraphFocus && k == LogicalKeyboardKey.arrowUp) {
+      model.stepParagraph(-1);
+      return true;
+    }
+    return false;
   }
 
   SidePanel? _autoOpened;
@@ -154,6 +207,7 @@ class _ReaderPageState extends State<ReaderPage> {
   }
 
   Widget _scaffold(BuildContext context, ReaderSettings rs, ReaderTheme theme) {
+    _paragraphFocus = rs.state.paragraphFocus;
     if (model.loadError != null) {
       return Scaffold(appBar: AppBar(), body: Center(child: Text(model.loadError!)));
     }
@@ -164,18 +218,7 @@ class _ReaderPageState extends State<ReaderPage> {
     final focusing = context.watch<FocusController>().phase == FocusPhase.focus;
     final width = MediaQuery.sizeOf(context).width;
     final panelWidth = math.min(460.0, width * 0.45);
-    return Focus(
-      autofocus: true,
-      onKeyEvent: (_, e) {
-        if (e is KeyUpEvent) return KeyEventResult.ignored;
-        final k = e.logicalKey;
-        if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) { model.js('window.__llmTurn(1)'); return KeyEventResult.handled; }
-        if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) { model.js('window.__llmTurn(-1)'); return KeyEventResult.handled; }
-        if (rs.state.paragraphFocus && k == LogicalKeyboardKey.arrowDown) { model.stepParagraph(1); return KeyEventResult.handled; }
-        if (rs.state.paragraphFocus && k == LogicalKeyboardKey.arrowUp) { model.stepParagraph(-1); return KeyEventResult.handled; }
-        return KeyEventResult.ignored;
-      },
-      child: Scaffold(
+    return Scaffold(
       backgroundColor: theme.bg,
       appBar: focusing
           ? AppBar(
@@ -389,8 +432,7 @@ class _ReaderPageState extends State<ReaderPage> {
           : (rs.state.hideProgress ? _zenProgressBar(book, theme) : _bottomBar(book, theme)),
       // Vurgu düzenleyici
       floatingActionButton: null,
-    ).wrapEditor(model, context),
-    );
+    ).wrapEditor(model, context);
   }
 
   Widget _aiMenu() => PopupMenuButton<String>(

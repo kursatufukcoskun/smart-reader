@@ -99,8 +99,15 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  // webview_cef 0.6.2'nin CMake betiği (modify_target.sh) bu satırlar yoksa her
+  // derlemede tekrar ekliyor; #if 0 içinde bırakarak betiği tatmin edip GTK klavye
+  // olaylarının Flutter'dan önce yutulmasını engelliyoruz (EPUB sayfalarında
+  // odaklanabilir HTML <input> olmadığı için CEF'te current_focused_browser_ boş
+  // kalıyor ve ok tuşları tamamen kayboluyordu). Klavye navigasyonu Flutter tarafında.
+#if 0
   g_signal_connect(view, "key_press_event", G_CALLBACK(processKeyEventForCEF), nullptr);
   g_signal_connect(view, "key_release_event", G_CALLBACK(processKeyEventForCEF), nullptr);
+#endif
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
