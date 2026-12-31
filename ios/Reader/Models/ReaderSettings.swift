@@ -510,6 +510,10 @@ final class ReaderSettings: ObservableObject {
         if t.isEink { imgFilter = "img, svg { filter: grayscale(1) contrast(1.2) !important; }" }
         else if t.isDark { imgFilter = "img { filter: brightness(0.85) contrast(1.05); }" }
         else { imgFilter = "" }
+        // Resim formüller: koyu temada ters çevrilip zemine, açık temada kâğıt rengine karışır.
+        let inkCSS = t.isDark
+            ? "body img.llm-ink { filter: invert(1) hue-rotate(180deg) brightness(0.88) !important; mix-blend-mode: screen; }"
+            : "body img.llm-ink { mix-blend-mode: multiply; }"
         // E-ink: animasyon yok, bağlantılar altı çizili siyah, tam sayfa atlama
         let noteLine = t.isDark ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.45)"
         let einkCSS = t.isEink ? """
@@ -598,6 +602,7 @@ final class ReaderSettings: ObservableObject {
         \(hyphCSS)
         img, svg, video { max-width: 100% !important; height: auto !important; }
         \(imgFilter)
+        \(inkCSS)
         ::selection { background: rgba(255, 190, 60, 0.45); }
         body .llm-tr { color: \(t.translationHex) !important; font-size: 0.93em; margin: -0.2em 0 1.1em; padding-left: 0.8em;
                        border-left: 3px solid \(t.translationHex); font-family: -apple-system, 'SF Pro Text', sans-serif !important; }

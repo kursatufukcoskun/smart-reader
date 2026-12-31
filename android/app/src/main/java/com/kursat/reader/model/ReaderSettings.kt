@@ -390,6 +390,12 @@ data class ReaderSettingsState(
                 t.isDark -> "img { filter: brightness(0.85) contrast(1.05); }"
                 else -> ""
             }
+            // Resim formüller: koyu temada ters çevrilip zemine, açık temada kâğıt rengine karışır.
+            val inkCss = if (t.isDark) {
+                "body img.llm-ink { filter: invert(1) hue-rotate(180deg) brightness(0.88) !important; mix-blend-mode: screen; }"
+            } else {
+                "body img.llm-ink { mix-blend-mode: multiply; }"
+            }
             val noteLine = if (t.isDark) "rgba(255,255,255,0.6)" else "rgba(0,0,0,0.45)"
             val einkCSS = if (t.isEink) """
                 * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -482,6 +488,7 @@ data class ReaderSettingsState(
                 $hyphCss
                 img, svg, video { max-width: 100% !important; height: auto !important; }
                 $imgFilter
+                $inkCss
                 ::selection { background: rgba(255, 190, 60, 0.45); }
                 body .llm-tr { color: ${t.translationHex} !important; font-size: 0.93em; margin: -0.2em 0 1.1em; padding-left: 0.8em;
                                border-left: 3px solid ${t.translationHex}; font-family: Roboto, sans-serif !important; }
